@@ -10,6 +10,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
 # Install Python 3 and pip3
 RUN apt-get update && apt-get install -y \
     wget \
+    curl \
     nginx \
     ca-certificates \
     python3 \
@@ -21,8 +22,8 @@ RUN apt-get update && apt-get install -y \
 # Remove the externally-managed marker
 RUN rm -f /usr/lib/python*/EXTERNALLY-MANAGED
 
-# Install vLLM 0.31.0 and its dependencies
-RUN pip3 install --no-cache-dir vllm==0.31.0
+# Install vLLM 0.33.0 and its dependencies
+RUN pip3 install --no-cache-dir vllm==0.33.0
 
 COPY resources /opt/program
 RUN chmod u+x /opt/program/serve
