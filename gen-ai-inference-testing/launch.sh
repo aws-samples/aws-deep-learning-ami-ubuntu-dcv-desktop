@@ -17,6 +17,11 @@ case "$INFERENCE_SERVER" in
     "triton_inference_server" | "openai_server")
         export IMAGE="docker.io/library/${INFERENCE_SERVER}-${INFERENCE_ENGINE}:${DEVICE}"
         ;;
+    "dynamo")
+        [ "$INFERENCE_ENGINE" != "vllm" ] && echo "Error: For dynamo, INFERENCE_ENGINE must be 'vllm'." && exit 1
+        [ "$DEVICE" != "cuda" ] && echo "Error: dynamo is supported on CUDA only." && exit 1
+        export IMAGE="docker.io/library/${INFERENCE_SERVER}-${INFERENCE_ENGINE}:${DEVICE}"
+        ;;
     "djl_serving")
         case "$INFERENCE_ENGINE" in
             "vllm")
@@ -36,7 +41,7 @@ case "$INFERENCE_SERVER" in
         esac
         ;;
     *)
-        echo "INFERENCE_SERVER must be triton_inference_server, openai_server, or djl_serving."
+        echo "INFERENCE_SERVER must be triton_inference_server, openai_server, dynamo, or djl_serving."
         exit 1
         ;;
 esac

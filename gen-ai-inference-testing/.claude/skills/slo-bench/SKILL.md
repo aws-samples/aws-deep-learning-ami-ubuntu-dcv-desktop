@@ -50,9 +50,11 @@ Check for a running server: `docker ps --format '{{.Names}}'` shows `compose-ser
   ```bash
   MODEL_ID=<model> TENSOR_PARALLEL_SIZE=8 MAX_MODEL_LEN=<len> MAX_NUM_SEQS=<seqs> bash bench/serve_neuron.sh up
   ```
-- **Not running, GPU**: start it the notebook way (`launch.sh up` with the notebook's environment)
-  or ask the user to. The client tools have only been verified on Neuron: on CUDA use `TARGET=nginx`
-  only (replica ports differ) and treat any failure as a tooling gap to report.
+- **Not running, GPU**: start it the notebook way (`launch.sh up` with the notebook's environment,
+  `INFERENCE_SERVER=openai_server` or `dynamo`) or ask the user to. `bench/client.sh` reads the
+  replica ports from the server (`/tmp/replica_ports` for Dynamo, the nginx upstreams otherwise), so
+  `TARGET=<i>` and `multi_replica.sh` work on CUDA too. With Dynamo in disaggregated mode
+  (`DYNAMO_PREFILL_WORKERS` > 0) there is one pool: use `TARGET=nginx` (or `0`, the same pool).
 
 The plan must fit the server:
 - `MAX_MODEL_LEN` >= the largest `input + output` (e.g. 10240 for `8192:1024`);
@@ -83,7 +85,7 @@ python3 bench/compare_harnesses.py --results-dir /tmp/results/<run> --out /tmp/r
 
 ## 4. Multi-replica contention (if `replicas=N`)
 
-`N` <= the number of replicas the server runs (upstreams in nginx). Keep it to two shapes and three
+`N` <= the number of replicas the server runs (`servers_running` in `server-context.json`). Keep it to two shapes and three
 concurrencies unless asked:
 ```bash
 N=<N> SHAPES="<in:out ...>" CONCURRENCIES="<c ...>" bash bench/multi_replica.sh <run>-mr

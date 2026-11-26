@@ -15,8 +15,17 @@ measure TTFT or ITL.
 | `compare_harnesses.py` | Locust vs `vllm bench serve`, ±10% gate |
 | `compare_replicas.py` | per-replica SLO under N-replica contention |
 
-The client tools work against any OpenAI-compatible vLLM server started by `launch.sh`; by default
-the client container is the running server's own image. Only `serve_neuron.sh` is Neuron-specific.
+The client tools work against any OpenAI-compatible vLLM server started by `launch.sh`
+(`openai_server` on Neuron or CUDA, `dynamo` on CUDA); by default the client container is the running
+server's own image (set `IMAGE` to override). `client.sh` reads the replica ports from the server:
+`/tmp/replica_ports` and `/tmp/replica_metrics_ports` when the server writes them (Dynamo: replica
+frontends on 8000+8*i, vLLM counters on each worker's system port 9000+8*i), otherwise the nginx
+upstreams (`openai_server`: 8000+128*i on Neuron, 8000+8*i on CUDA). `TARGET=nginx` is the front door on
+:8080 for every server. Only `serve_neuron.sh` is Neuron-specific.
+
+On CUDA, `parse_results.py` uses `max_num_seqs` as the admission cap: vLLM's `kv_cache_max_concurrency`
+is the concurrency at the full `max_model_len`, a worst case for the paged KV cache, which admits more
+shorter requests (the per-cell preemption counters show when it runs out).
 `client.sh` records the run's context (model, dtype, TP, LNC, instance, stack, target and replicas
 loaded) in `server-context.json`, and `parse_results.py` labels every number from it. Steady-state
 figures need per-request start times, which `vllm bench serve` records from vLLM 0.16 on; with an

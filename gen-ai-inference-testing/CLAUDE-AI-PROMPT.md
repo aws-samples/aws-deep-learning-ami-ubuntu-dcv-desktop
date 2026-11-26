@@ -115,7 +115,7 @@ Supported inference configurations for decoder models:
 
 | Hardware | Server Options | Backend Options |
 |----------|----------------|-----------------|
-| CUDA     | Triton Inference Server, OpenAI Server, DJL Serving | vLLM, TensorRT-LLM |
+| CUDA     | Triton Inference Server, OpenAI Server, NVIDIA Dynamo, DJL Serving | vLLM, TensorRT-LLM (Dynamo: vLLM) |
 | Neuron   | Triton Inference Server, OpenAI Server, DJL Serving | vLLM |
 
 On trn2/trn3, `openai_server` + `vllm` uses the native TorchNeuron stack (vLLM with the `vllm-neuron`

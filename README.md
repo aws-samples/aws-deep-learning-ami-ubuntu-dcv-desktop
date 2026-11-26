@@ -131,6 +131,7 @@ Once you have successfully connected to the Deep Learning Desktop with the DCV c
 * [Triton Inference Server](https://github.com/triton-inference-server) - NVIDIA's production inference server
 * [DJL Serving](https://docs.djl.ai/master/docs/serving/serving/docs/lmi/index.html) - Deep Java Library with LMI
 * OpenAI-compatible Server - Standard OpenAI API interface
+* [NVIDIA Dynamo](https://github.com/ai-dynamo/dynamo) - Distributed inference framework with vLLM workers, aggregated or disaggregated prefill/decode (CUDA)
 
 **Supported Backends:**
 * [vLLM](https://github.com/vllm-project/vllm) - High-performance inference (GPU and Neuron)

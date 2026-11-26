@@ -471,9 +471,16 @@ def main() -> None:
     out.mkdir(parents=True, exist_ok=True)
 
     ctx = load_context(args.results_dir)
-    if args.admission_cap is None and ctx.get("kv_admission_cap"):
+    on_neuron = bool(ctx.get("neuron_stack") or ctx.get("lnc"))
+    if args.admission_cap is None and on_neuron and ctx.get("kv_admission_cap"):
         args.admission_cap = int(ctx["kv_admission_cap"])
         print(f"admission cap {args.admission_cap} (from the server's KV cache config)")
+    elif args.admission_cap is None and ctx and not on_neuron and str(ctx.get("max_num_seqs") or "").isdigit():
+        # On CUDA vLLM's kv_cache_max_concurrency is the concurrency at the FULL max_model_len,
+        # a worst case: the paged KV cache admits more shorter requests and preempts only when
+        # blocks run out (the per-cell preemption counters show it). The hard cap is max_num_seqs.
+        args.admission_cap = int(ctx["max_num_seqs"])
+        print(f"admission cap {args.admission_cap} (max_num_seqs; CUDA paged KV cache)")
     if args.replicas is None:
         args.replicas = int(ctx.get("replicas_loaded") or 1)
         if "replicas_loaded" not in ctx:

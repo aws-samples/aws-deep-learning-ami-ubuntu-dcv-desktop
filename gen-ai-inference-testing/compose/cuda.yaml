@@ -14,12 +14,17 @@ services:
       - TRITON_LAUNCH_SCRIPT=${TRITON_LAUNCH_SCRIPT}
       - DEVICE=cuda
       - TRUST_REMOTE_CODE=${TRUST_REMOTE_CODE:-false}
+      # dynamo only (dynamo/vllm/run.sh); ignored by the other servers
+      - DYNAMO_ROUTER_MODE=${DYNAMO_ROUTER_MODE:-round-robin}
+      - DYNAMO_PREFILL_WORKERS=${DYNAMO_PREFILL_WORKERS:-0}
+      - NUM_REPLICAS=${NUM_REPLICAS:-}
+      - DYNAMO_RUNTIME_THREADS=${DYNAMO_RUNTIME_THREADS:-16}
     deploy:
       resources:
         reservations:
           devices:
             - driver: nvidia
-              count: ${NUM_DEVICE}
+              count: ${NUM_DEVICE:-all}
               capabilities: [gpu]
     shm_size: 32Gb
     volumes:

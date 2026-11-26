@@ -8,7 +8,7 @@ This framework supports testing of Large Language Models (LLMs) and encoder mode
 
 ## Key Features
 
-- **Multiple Inference Servers**: Triton Inference Server, OpenAI Server (vLLM), and DJL Serving
+- **Multiple Inference Servers**: Triton Inference Server, OpenAI Server (vLLM), NVIDIA Dynamo (vLLM, CUDA), and DJL Serving
 - **Multiple Engines**: vLLM, TensorRT-LLM, and Python backends
 - **Hardware Support**: NVIDIA CUDA GPUs and AWS Neuron chips
 - **Testing Frameworks**: Locust load testing and LiteLLM proxy testing
@@ -49,6 +49,7 @@ gen-ai-inference-testing/
 ├── compose/                 # Docker Compose files
 ├── triton_inference_server/ # Triton server configurations
 ├── openai_server/           # OpenAI server configurations
+├── dynamo/                  # NVIDIA Dynamo (vLLM engine, CUDA) run script
 ├── djl_serving/             # DJL serving configurations
 ├── bench/                   # SLO tooling: vllm bench serve sweeps, streaming Locust cross-check, analysis
 ├── .claude/skills/slo-bench/ # Claude Code skill that runs bench/ and reports SLOs
@@ -60,6 +61,17 @@ gen-ai-inference-testing/
 ### Inference Servers
 - **Triton Inference Server**: NVIDIA's inference server with multiple backend support
 - **OpenAI Server**: vLLM's OpenAI-compatible API server
+- **NVIDIA Dynamo** (CUDA only): [Dynamo](https://github.com/ai-dynamo/dynamo)'s OpenAI-compatible frontend in front of
+  vLLM workers (`INFERENCE_SERVER=dynamo`, `INFERENCE_ENGINE=vllm`). The image is built from NVIDIA's public NGC image
+  `nvcr.io/nvidia/ai-dynamo/vllm-runtime:1.7.0` (Dynamo 1.7.0, vLLM 0.33.0; no NGC login needed). It runs on a single
+  node with file-based discovery, so no etcd or NATS. `dynamo/vllm/run.sh` starts one vLLM worker per
+  `TENSOR_PARALLEL_SIZE` group of GPUs, a frontend per worker on 8000+8*i and the main frontend on 8080, with the same vLLM
+  settings as `openai_server/vllm/run.sh`. Two settings, also set in the notebooks' parameter cell:
+  - `DYNAMO_ROUTER_MODE`: `round-robin` (default), `random`, `least-loaded` or `kv`;
+  - `DYNAMO_PREFILL_WORKERS`: `0` (default, aggregated) or the number of TP groups that only prefill; the rest decode,
+    and the KV cache moves from prefill to decode workers over NIXL (disaggregated serving).
+  Tested with text-only decoder models; the `text_image` and `code_gen` configs are provided but untested with Dynamo,
+  and encoder models are not supported.
 - **DJL Serving**: Deep Java Library serving framework
 
 ### Inference Engines

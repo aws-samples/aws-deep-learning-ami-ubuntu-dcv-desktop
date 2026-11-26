@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
 # Run a benchmark client from the server image, as your own uid, inside the
-# server container's network namespace -- so it reaches nginx on :8080 AND
-# every replica on 8000+128*i, which compose does not publish.
+# server container's network namespace -- so it reaches the front door on :8080
+# (nginx, or the Dynamo frontend) AND every replica, which compose does not publish.
+# Replica ports come from the server: /tmp/replica_ports (Dynamo) or the nginx.conf
+# upstreams (openai_server: 8000+128*i on Neuron, 8000+8*i on CUDA).
 #
 #   bench/client.sh vllm   <run-name> [extra docker -e args...]   # run_vllm_bench.sh
 #   bench/client.sh locust <run-name> <in> <out> <users> <num_requests>
@@ -22,15 +24,26 @@ IMAGE="${IMAGE:-$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null
 TARGET="${TARGET:-nginx}"
 RESULTS_ROOT="${RESULTS_ROOT:-/tmp/results}"
 MIRROR_ROOT="${MIRROR_ROOT:-$HOME/efs/lab/results}"
-if [[ "$TARGET" == "nginx" ]]; then PORT=8080; else PORT=$((8000 + 128 * TARGET)); fi
-URL="http://localhost:$PORT"
-# Counter snapshots must cover exactly the servers this run loads.
-NSERV=$(docker exec "$CONTAINER" grep -c "server localhost:" /opt/program/nginx.conf 2>/dev/null || echo 1)
+# Replica request ports and metrics ports, in replica order. Dynamo writes both lists
+# (its replicas are frontends; the vLLM counters live on each worker's system port);
+# with nginx the upstreams are the vLLM servers themselves.
+REPLICA_PORTS=$(docker exec "$CONTAINER" cat /tmp/replica_ports 2>/dev/null \
+  || docker exec "$CONTAINER" sed -n 's/.*server localhost:\([0-9]*\).*/\1/p' /opt/program/nginx.conf 2>/dev/null)
+REPLICA_PORTS=$(echo $REPLICA_PORTS)
+[[ -n "$REPLICA_PORTS" ]] || REPLICA_PORTS=8000
+METRICS_PORTS=$(docker exec "$CONTAINER" cat /tmp/replica_metrics_ports 2>/dev/null || echo "$REPLICA_PORTS")
+METRICS_PORTS=$(echo $METRICS_PORTS)
+NSERV=$(wc -w <<< "$REPLICA_PORTS")
 if [[ "$TARGET" == "nginx" ]]; then
-  METRICS_URLS=$(for i in $(seq 0 $(( ${NSERV:-1} - 1 ))); do printf "http://localhost:%d " $((8000 + 128 * i)); done)
+  PORT=8080
+  # Counter snapshots must cover exactly the servers this run loads.
+  METRICS_URLS=$(for p in $METRICS_PORTS; do printf "http://localhost:%d " "$p"; done)
 else
-  METRICS_URLS="$URL"
+  (( TARGET < NSERV )) || { echo "TARGET=$TARGET but the server has $NSERV replica(s): $REPLICA_PORTS" >&2; exit 1; }
+  PORT=$(cut -d' ' -f$((TARGET + 1)) <<< "$REPLICA_PORTS")
+  METRICS_URLS="http://localhost:$(cut -d' ' -f$((TARGET + 1)) <<< "$METRICS_PORTS")"
 fi
+URL="http://localhost:$PORT"
 
 D="$RESULTS_ROOT/$NAME"; mkdir -p "$D"
 MIRROR_ARGS=()
@@ -49,7 +62,7 @@ MODEL=$(docker exec "$CONTAINER" curl -sf "$URL/v1/models" 2>/dev/null | python3
 # model, dtype, TP or instance is hardcoded in the analysis.
 CFG=$(docker exec "$CONTAINER" cat /tmp/config.yaml 2>/dev/null || true)
 STACK=$(docker exec "$CONTAINER" cat /opt/program/neuron-stack 2>/dev/null || true)
-CACHE_INFO=$(docker exec "$CONTAINER" curl -sf "$URL/metrics" 2>/dev/null | grep '^vllm:cache_config_info' | head -1 || true)
+CACHE_INFO=$(docker exec "$CONTAINER" curl -sf "${METRICS_URLS%% *}/metrics" 2>/dev/null | grep '^vllm:cache_config_info' | head -1 || true)
 if command -v neuron-ls >/dev/null 2>&1; then
   CORES=$(neuron-ls --json-output 2>/dev/null | python3 -c 'import json,sys;d=json.load(sys.stdin);print(sum(x.get("nc_count",0) for x in d))' 2>/dev/null)
 else
@@ -60,6 +73,7 @@ fi
 LNC=$(docker exec "$CONTAINER" bash -c 'p=$(pgrep -f "vllm serve" | head -1); [ -n "$p" ] && tr "\0" "\n" < /proc/$p/environ | sed -n "s/^NEURON_LOGICAL_NC_CONFIG=//p"' 2>/dev/null || true)
 CFG="$CFG" STACK="$STACK" CACHE_INFO="$CACHE_INFO" CORES="${CORES:-0}" NSERV="$NSERV" MODEL="$MODEL" \
 TARGET="$TARGET" LNC="$LNC" HAS_NEURON="$(command -v neuron-ls >/dev/null 2>&1 && echo 1)" \
+SERVER_IMAGE="$(docker inspect -f '{{.Config.Image}}' "$CONTAINER" 2>/dev/null)" \
 INSTANCE="$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null)" python3 - > "$D/server-context.json" <<'PY'
 import json, os, re
 cfg = {}
@@ -79,6 +93,7 @@ if lnc is None and os.environ["HAS_NEURON"]:
 target = os.environ["TARGET"]
 print(json.dumps({
     "model": os.environ["MODEL"],
+    "server_image": os.environ["SERVER_IMAGE"] or None,
     "dtype": cfg.get("dtype"),
     "tp": tp,
     "max_model_len": cfg.get("max-model-len"),
