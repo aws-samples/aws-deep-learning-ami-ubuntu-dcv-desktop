@@ -14,12 +14,18 @@ def get_conf(num_servers):
 
     template = Template("""
     worker_processes 1;
+    # The container's soft open-files limit is 1024, below worker_connections; each proxied request
+    # holds a client and an upstream socket (and, for large bodies, a temp file).
+    worker_rlimit_nofile 65536;
 
     events {
         worker_connections   2000;
     }
 
     http {
+
+        # keep prompt bodies in memory: a 4k-token request is > the 16k default and would become a temp file
+        client_body_buffer_size 1m;
         upstream backend {
             {%- for server in servers %}
             server localhost:{{ server.port }};
