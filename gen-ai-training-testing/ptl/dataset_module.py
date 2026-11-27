@@ -416,21 +416,29 @@ class GeneralizedHFDataModule(pl.LightningDataModule):
         if self.config.dataset_config:
             print(f"  Config: {self.config.dataset_config}")
         
-        dataset = load_dataset(
-            self.config.dataset_name,
-            self.config.dataset_config,
-            num_proc=self.config.num_proc,
-            **load_kwargs
-        )
-        
-        # Get the initial split
-        if self.config.split not in dataset:
-            raise ValueError(
-                f"Split '{self.config.split}' not found in dataset. "
-                f"Available splits: {list(dataset.keys())}"
+        # A split with slice syntax (e.g. "train[:1%]") is passed to load_dataset, which returns that slice;
+        # looking it up as a key of the DatasetDict rejected it as an unknown split.
+        if "[" in self.config.split:
+            initial_data = load_dataset(
+                self.config.dataset_name,
+                self.config.dataset_config,
+                split=self.config.split,
+                num_proc=self.config.num_proc,
+                **load_kwargs
             )
-        
-        initial_data = dataset[self.config.split]
+        else:
+            dataset = load_dataset(
+                self.config.dataset_name,
+                self.config.dataset_config,
+                num_proc=self.config.num_proc,
+                **load_kwargs
+            )
+            if self.config.split not in dataset:
+                raise ValueError(
+                    f"Split '{self.config.split}' not found in dataset. "
+                    f"Available splits: {list(dataset.keys())}"
+                )
+            initial_data = dataset[self.config.split]
         print(f"  Initial split '{self.config.split}' size: {len(initial_data)}")
         
         # Split into train and (val+test)

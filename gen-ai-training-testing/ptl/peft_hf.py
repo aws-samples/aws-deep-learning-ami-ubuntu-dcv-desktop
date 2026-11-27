@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import argparse
 from dataclasses import dataclass, field, fields, MISSING
@@ -45,10 +46,12 @@ class Config:
 
     # Training Hyperparameters
     max_steps: int = 10000
-    val_check_interval: int = 400
+    # in training batches (micro-batches), not optimizer steps: 200 = every 100 optimizer steps at accumulation 2
+    val_check_interval: int = 200
     log_every_n_steps: int = 10
-    micro_batch_size: int = 2
-    accumulate_grad_batches: int = 4
+    # Batch defaults are tuned for 8x H100 80GB (8x L40S 48GB: 2 x 4; see README.md); global batch 64 on both
+    micro_batch_size: int = 4
+    accumulate_grad_batches: int = 2
     limit_val_batches: int = 40
     early_stopping_patience: int = 3
     early_stopping_threshold: float = 0.001
@@ -124,7 +127,9 @@ class Config:
                     else:
                         hf_config_kwargs[hf_field.name] = val
         if hf_config_kwargs:
-            kwargs['hf_dataset_config'] = HFDatasetConfig(**hf_config_kwargs)
+            # start from this script's default hf_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['hf_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['hf_dataset_config'].default_factory(), **hf_config_kwargs)
         
         # Then handle other config fields
         for k, v in vars(args).items():
@@ -140,6 +145,9 @@ class Config:
         if self.data_dir is None:
             dataset_name = self.hf_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.hf_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = int(self.hf_dataset_config.train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.hf_dataset_config.val_test_split_ratio))

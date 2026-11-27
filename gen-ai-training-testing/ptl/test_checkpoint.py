@@ -138,7 +138,14 @@ def load_checkpoint_in_memory(config: Config):
         new_state_dict[new_key] = value
     
     print("Loading state dict into model...")
-    model.load_state_dict(new_state_dict, strict=False)
+    missing_keys, unexpected_keys = model.load_state_dict(new_state_dict, strict=False)
+    # strict=False discarded the result, so a key mismatch tested the base model; require a match
+    params = dict(model.named_parameters())
+    missing = [k for k in missing_keys if (("lora_" in k) if is_lora else (k in params))]
+    if unexpected_keys or missing:
+        raise RuntimeError(f"checkpoint does not match the model: {len(unexpected_keys)} unexpected keys "
+                           f"(e.g. {unexpected_keys[:3]}), {len(missing)} weights missing (e.g. {missing[:3]})")
+    print(f"✓ Loaded {len(new_state_dict)} tensors")
     
     if is_lora:
         print("\nMerging LoRA adapters...")

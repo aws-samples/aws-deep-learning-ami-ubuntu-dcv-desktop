@@ -65,8 +65,11 @@ class Config:
     max_steps: int = 10000
     val_check_interval: int = 800
     log_every_n_steps: int = 10
-    micro_batch_size: int = 8
-    accumulate_grad_batches: int = 8
+    # 8x H100 80GB at the default tensor_parallel_size=1 (data parallel 8): 2 x 4 x 8 = global batch 64, peak ~58 GB
+    # per GPU for Qwen3-8B LoRA. The former 8 x 8 gave a global batch of 512 and ran out of memory (77+ GB) on the
+    # first step; 4 x 2 also runs out of memory.
+    micro_batch_size: int = 2
+    accumulate_grad_batches: int = 4
     limit_val_batches: int = 80
     max_seq_length: int = 2048
 

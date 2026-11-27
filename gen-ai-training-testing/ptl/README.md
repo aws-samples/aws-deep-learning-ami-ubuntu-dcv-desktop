@@ -203,7 +203,25 @@ class Config:
 
 ## GPU Requirements
 
-All configurations assume **8 GPUs per node** for optimal performance and training stability.
+### Tested machines and batch defaults
+
+Tested on **8× NVIDIA L40S 48 GB** and **8× NVIDIA H100 80 GB** (p5.48xlarge). The defaults are tuned for 8× H100;
+both use a global batch of 64 (`micro_batch_size × accumulate_grad_batches × 8`).
+
+| Run | 8× L40S 48 GB | 8× H100 80 GB (default) | Tested on H100 (Qwen3-8B, Lightning 2.6.6) |
+|---|---|---|---|
+| LoRA | 2 × 4 | **4 × 2** | 2.4 s/step (2 × 4: 3.5), 46 GB; 500 steps, val loss 0.954 → 0.834; BERTScore 0.841 (base 0.835) |
+| `--full_ft` | 2 × 4 | **4 × 2** | 1.9 s/step, 67 GB; 300 steps, val loss 0.822 → 0.804; BERTScore 0.846 |
+
+`--val_check_interval` counts training batches (micro-batches), so its default is 200 (every 100 optimizer steps at
+accumulation 2). Checkpoints are large: `ModelCheckpoint` saves the full FSDP state (a LoRA checkpoint holds the
+frozen base model in fp32, 32 GB; full fine-tuning 98 GB with optimizer state) on every improved validation, which
+dominated wall time on EFS (64 min for 500 LoRA steps of ~20 min compute).
+
+The image does not set `HOME`, so with `docker run --rm` the Hugging Face model cache (`/root/.cache`) is lost when the
+container exits; add `-e HOME=/app` (or mount a cache directory) to keep downloads.
+
+All configurations below assume **8 GPUs per node**.
 
 ### Small Models (1B - 13B parameters)
 

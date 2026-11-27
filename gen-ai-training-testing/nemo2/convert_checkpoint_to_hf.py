@@ -124,7 +124,10 @@ def build_command(config: ExportConfig) -> list:
         if not os.path.isfile(ADAPTER_SCRIPT):
             sys.exit(f"Adapter exporter not found at {ADAPTER_SCRIPT}. This script "
                      f"expects to run inside the NeMo Framework container.")
+        # export_adapter.py requires --hf-model-path and --lora-checkpoint; without them it exited on argparse
         cmd = [sys.executable, ADAPTER_SCRIPT, "--output", out,
+               "--hf-model-path", config.base_model,
+               "--lora-checkpoint", checkpoint,
                "--tp", str(config.tensor_parallel_size),
                "--pp", str(config.pipeline_parallel_size),
                "--ep", str(config.expert_parallel_size)]
@@ -151,17 +154,54 @@ def build_command(config: ExportConfig) -> list:
     return cmd
 
 
+def merge_adapter_with_peft(adapter_dir: str, base_model: str, out: str) -> None:
+    """Merge an exported HF PEFT adapter into the Hugging Face base weights (CPU)."""
+    import torch
+    from peft import PeftModel
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+    print(f"Merging {adapter_dir} into {base_model} with PEFT")
+    model = AutoModelForCausalLM.from_pretrained(base_model, dtype=torch.bfloat16)
+    model = PeftModel.from_pretrained(model, adapter_dir).merge_and_unload()
+    model.save_pretrained(out, safe_serialization=True)
+    AutoTokenizer.from_pretrained(base_model).save_pretrained(out)
+
+
 def export_to_hf(config: ExportConfig) -> str:
     """Run the appropriate exporter and return the output directory."""
     out = config.resolved_output_dir
     os.makedirs(out, exist_ok=True)
 
+    # merge_lora.py loads the base weights as a Megatron distributed checkpoint (--pretrained, or the
+    # pretrained_checkpoint in the run's run_config.yaml). peft_megatron.py trains straight from a Hugging Face
+    # snapshot, so that path is an HF directory and merge_lora.py failed ("... is not a distributed checkpoint").
+    # Without a Megatron base, export the adapter (export_adapter.py reads the HF base) and merge it with PEFT.
+    merge_via_adapter = not config.no_merge and not config.pretrained_checkpoint
+    if merge_via_adapter:
+        final_out, out = out, out.rstrip("/") + ".adapter_tmp"
+        os.makedirs(out, exist_ok=True)
+        config = type(config)(**{**config.__dict__, "no_merge": True, "output_dir": out})
+
     cmd = build_command(config)
     print("Running:", " ".join(cmd))
-    result = subprocess.run(cmd)
+    # The exporters initialise torch.distributed from the env:// rendezvous (merge_lora.py calls
+    # initialize_model_parallel -> init_process_group("nccl")), which needs RANK/WORLD_SIZE/MASTER_*; run as
+    # `python` they failed with "environment variable RANK expected, but not set". Provide a single-process group
+    # unless the caller already set one (e.g. launched under torchrun for --tensor_parallel_size > 1).
+    env = dict(os.environ)
+    if "RANK" not in env:
+        import socket
+        with socket.socket() as sock:
+            sock.bind(("127.0.0.1", 0))
+            port = sock.getsockname()[1]
+        env.update(RANK="0", LOCAL_RANK="0", WORLD_SIZE="1", LOCAL_WORLD_SIZE="1",
+                   MASTER_ADDR="127.0.0.1", MASTER_PORT=str(port))
+    result = subprocess.run(cmd, env=env)
     if result.returncode != 0:
         sys.exit(f"Export failed with exit code {result.returncode}. Re-run with "
                  f"--debug for verbose logging.")
+    if merge_via_adapter:
+        merge_adapter_with_peft(out, config.base_model, final_out)
+        out = final_out
 
     print("=" * 80)
     print(f"Export complete: {out}")

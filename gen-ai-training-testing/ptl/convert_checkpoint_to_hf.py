@@ -147,10 +147,15 @@ def convert_lightning_to_hf(
         print("Loading LoRA weights...")
         missing_keys, unexpected_keys = model.load_state_dict(new_state_dict, strict=False)
         
-        if missing_keys:
-            print(f"⚠ Warning: {len(missing_keys)} missing keys")
-        if unexpected_keys:
-            print(f"⚠ Warning: {len(unexpected_keys)} unexpected keys")
+        # strict=False only warned, so a key-name mismatch silently saved the base model: require every LoRA weight
+        # of the model to come from the checkpoint and every checkpoint tensor to be used
+        missing_lora = [k for k in missing_keys if "lora_" in k]
+        if unexpected_keys or missing_lora:
+            raise RuntimeError(f"checkpoint does not match the LoRA model: {len(unexpected_keys)} unexpected keys "
+                               f"(e.g. {unexpected_keys[:3]}), {len(missing_lora)} LoRA weights missing "
+                               f"(e.g. {missing_lora[:3]}); check --lora_rank/--lora_alpha/--lora_target_modules")
+        n_lora = sum(1 for k in new_state_dict if "lora_" in k)
+        print(f"✓ Loaded {len(new_state_dict) - len(unexpected_keys)} tensors ({n_lora} LoRA)")
         
         if merge_lora:
             # Merge LoRA weights into base model for vLLM compatibility
@@ -186,10 +191,13 @@ def convert_lightning_to_hf(
         print("\nLoading full fine-tuned weights...")
         missing_keys, unexpected_keys = base_model.load_state_dict(new_state_dict, strict=False)
         
-        if missing_keys:
-            print(f"⚠ Warning: {len(missing_keys)} missing keys")
-        if unexpected_keys:
-            print(f"⚠ Warning: {len(unexpected_keys)} unexpected keys")
+        # strict=False only warned: a mismatch silently saved base weights. Require a full match (tied weights excepted).
+        missing_params = [k for k in missing_keys if k in dict(base_model.named_parameters())]
+        if unexpected_keys or missing_params:
+            raise RuntimeError(f"checkpoint does not match the model: {len(unexpected_keys)} unexpected keys "
+                               f"(e.g. {unexpected_keys[:3]}), {len(missing_params)} parameters missing "
+                               f"(e.g. {missing_params[:3]})")
+        print(f"✓ Loaded {len(new_state_dict)} tensors")
         
         print(f"\nSaving model to: {output_dir}")
         base_model.save_pretrained(

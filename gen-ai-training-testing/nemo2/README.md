@@ -239,7 +239,20 @@ class Config:
 
 ## GPU Requirements
 
-All configurations assume **8 GPUs per node** for optimal performance and training stability.
+### Tested on 8× H100 80 GB (p5.48xlarge)
+
+NeMo 26.x needs Hopper or newer, so this example has been tested on **8× NVIDIA H100 80 GB** only (on 8× L40S it
+stops at the first optimizer step; see the note at the top). With the default `tensor_parallel_size=1` every GPU is a
+data-parallel rank, so the global batch is `micro_batch_size × accumulate_grad_batches × 8`.
+
+| Setting | Default | Tested on 8× H100 (Qwen3-8B, recipe LoRA r=8, 50k dolphin samples, 300 steps) |
+|---|---|---|
+| `--micro_batch_size` × `--accumulate_grad_batches` | **2 × 4** (global batch 64) | 1.2 s/step, ~58 GB per GPU; val loss 0.924 → 0.896; BERTScore 0.905 (base 0.834) |
+
+The former default 8 × 8 meant a global batch of 512 and ran out of memory on the first step; 4 × 2 also runs out of
+memory, 1 × 8 runs at 1.8 s/step (39 GB).
+
+All configurations below assume **8 GPUs per node**.
 
 ### Small Models (1B - 13B parameters)
 
@@ -381,8 +394,8 @@ heads but only 8 KV heads, and a 6-GPU machine cannot use TP=6 even though 6 div
 - `max_steps`: Maximum training steps (default: 10000)
 - `val_check_interval`: Validation frequency in steps (default: 800)
 - `log_every_n_steps`: Logging frequency (default: 10)
-- `micro_batch_size`: Batch size per GPU (default: 8)
-- `accumulate_grad_batches`: Gradient accumulation steps (default: 8)
+- `micro_batch_size`: Batch size per GPU (default: 2; tested on 8× H100)
+- `accumulate_grad_batches`: Gradient accumulation steps (default: 4)
 - `global_batch_size`: Effective batch size (computed: micro_batch_size × accumulate_grad_batches × data_parallel_size)
 - `limit_val_batches`: Maximum validation batches (default: 80)
 - `clip_grad`: Gradient clipping threshold; 0 disables it (default: the recipe's value)
@@ -583,6 +596,13 @@ python test_checkpoint.py \
     --test_path ./data/alpaca/test.jsonl \
     --max_samples 1024
 ```
+
+Tested on 8× H100: step 1 exports the adapter with Megatron-Bridge's `export_adapter.py` (reading the base weights
+from the Hugging Face snapshot) and merges it with PEFT. Megatron-Bridge's `merge_lora.py` needs the base model as a
+Megatron distributed checkpoint, which this example never creates (it trains straight from the HF snapshot), so it is
+used only when you pass `--pretrained_checkpoint <megatron base checkpoint>`. `--no_merge` writes the adapter only.
+Pass `--output_path` to `test_checkpoint.py` when scoring more than one model against the same test file: the
+predictions file defaults to the test file's directory and is overwritten.
 
 This replaces the previous NeMo dynamic-inference path, which depended on
 `nemo.lightning` and `nemo.collections.llm.inference`. Scoring with vLLM is what the
