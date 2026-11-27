@@ -89,11 +89,25 @@ class Config:
             else:
                 raise ValueError("No test.jsonl file found under ~/datasets folder")
     
+def _str2bool(v):
+    if isinstance(v, bool):
+        return v
+    if v.lower() in ("1", "true", "yes", "y"):
+        return True
+    if v.lower() in ("0", "false", "no", "n"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected a boolean, got {v!r}")
+
+
 def create_parser_from_dataclass(dataclass_type) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     for f in fields(dataclass_type):
         field_type = f.type
         default_value = f.default if f.default is not MISSING else None
+        if field_type == bool:
+            # bools were parsed as str, so "--full_ft False" was the truthy string "False"; "--full_ft" alone means True
+            parser.add_argument(f'--{f.name}', nargs='?', const=True, type=_str2bool, default=default_value)
+            continue
         parser.add_argument(
             f'--{f.name}',
             type=field_type if field_type in [int, float, str] else str,

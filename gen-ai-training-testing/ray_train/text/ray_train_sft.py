@@ -1,3 +1,4 @@
+import dataclasses
 import os
 import argparse
 import json
@@ -26,12 +27,55 @@ from transformers import (
     EarlyStoppingCallback,
 )
 from ray.train.huggingface.transformers import RayTrainReportCallback
-from peft import get_peft_model, LoraConfig, TaskType, prepare_model_for_kbit_training
+from peft import get_peft_model, LoraConfig, TaskType
 
 from dataset_module import HFDatasetConfig, load_and_prepare_datasets
 
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
+
+
+class RankZeroCheckpointReportCallback(TrainerCallback):
+    """Report Trainer checkpoints to Ray Train from rank 0 only, without copying them first.
+
+    ray.train.huggingface.transformers.RayTrainReportCallback copies the newest checkpoint to a temporary directory
+    on every worker and reports it from every worker, so Ray persisted it once per worker: for an 8B full fine-tune
+    on shared storage (EFS) that was 8 x 130 GB per save and training stalled for hours. Here every worker reports
+    the metrics (ray.train.report must be called by all workers), and only rank 0 attaches the checkpoint, built from
+    hard links to the Trainer's checkpoint (same layout as before: <ray checkpoint>/checkpoint/).
+    """
+
+    CHECKPOINT_NAME = "checkpoint"
+
+    def __init__(self):
+        self.metrics = {}
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        self.metrics.update({k: v for k, v in (logs or {}).items() if isinstance(v, (int, float))})
+
+    def on_save(self, args, state, control, **kwargs):
+        import os
+        import shutil
+        import ray.train
+        from ray.train import Checkpoint
+        metrics = dict(self.metrics, step=state.global_step)
+        source = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        if ray.train.get_context().get_world_rank() != 0 or not source.is_dir():
+            ray.train.report(metrics)
+            return
+        staging = Path(args.output_dir) / f".ray_report-{state.global_step}"
+        shutil.rmtree(staging, ignore_errors=True)
+        target = staging / self.CHECKPOINT_NAME
+        for root, _, files in os.walk(source):
+            dest = target / Path(root).relative_to(source)
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                try:
+                    os.link(Path(root) / f, dest / f)
+                except OSError:
+                    shutil.copy2(Path(root) / f, dest / f)
+        ray.train.report(metrics, checkpoint=Checkpoint.from_directory(str(staging)))
+        shutil.rmtree(staging, ignore_errors=True)
 
 class SaveOnBestMetricCallback(TrainerCallback):
     """Save checkpoint only when metric improves."""
@@ -65,9 +109,11 @@ class Config:
     
     # Training
     max_steps: int = 10000
-    per_device_train_batch_size: int = 2
-    per_device_eval_batch_size: int = 2
-    gradient_accumulation_steps: int = 4
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 sequences per step on both).
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+    gradient_accumulation_steps: int = 1
     learning_rate: float = 5e-5
     min_learning_rate: float = 1e-6
     weight_decay: float = 0.01
@@ -153,7 +199,9 @@ class Config:
         
         # Create nested HFDatasetConfig if we have args for it
         if hf_config_kwargs:
-            kwargs['hf_dataset_config'] = HFDatasetConfig(**hf_config_kwargs)
+            # start from this script's default hf_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['hf_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['hf_dataset_config'].default_factory(), **hf_config_kwargs)
         
         return cls(**kwargs)
     
@@ -161,6 +209,9 @@ class Config:
         if self.data_dir is None:
             dataset_name = self.hf_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.hf_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = int(self.hf_dataset_config.train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.hf_dataset_config.val_test_split_ratio))
@@ -234,7 +285,10 @@ def train_func(config_dict: Dict):
     
     # Apply LoRA
     if not config.full_ft:
-        model = prepare_model_for_kbit_training(model)
+        # prepare_model_for_kbit_training is for k-bit (4/8-bit) quantized models; on this unquantized bf16 model it
+        # casts every parameter to fp32 (twice the weight memory, several times slower steps). Gradient
+        # checkpointing with frozen embeddings only needs the inputs to require grad:
+        model.enable_input_require_grads()
         peft_config = LoraConfig(
             task_type=TaskType.CAUSAL_LM,
             r=config.lora_rank,
@@ -294,6 +348,9 @@ def train_func(config_dict: Dict):
         remove_unused_columns=config.remove_unused_columns,
         report_to=report_to,
         save_strategy="no",
+        # no optimizer/scheduler state in checkpoints: this script does not resume, and for an 8B full fine-tune the
+        # optimizer state is 65 GB per save that Ray then persists
+        save_only_model=True,
         eval_strategy="steps" if eval_dataset else "no",
         metric_for_best_model="eval_loss",
         greater_is_better=False,
@@ -319,7 +376,7 @@ def train_func(config_dict: Dict):
         data_collator=data_collator,
         processing_class=tokenizer,
         callbacks=[
-            RayTrainReportCallback(),
+            RankZeroCheckpointReportCallback(),
             SaveOnBestMetricCallback(),
             EarlyStoppingCallback(
                 early_stopping_patience=config.early_stopping_patience,

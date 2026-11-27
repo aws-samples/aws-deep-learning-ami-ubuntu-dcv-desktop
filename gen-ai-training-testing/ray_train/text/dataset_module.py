@@ -168,20 +168,29 @@ def _convert_hf_dataset_to_jsonl(dataset, path: Path, config: HFDatasetConfig):
 
 def _load_and_split_dataset(config: HFDatasetConfig) -> DatasetDict:
     """Load dataset from HuggingFace and split into train/val/test."""
-    dataset = load_dataset(
-        config.dataset_name,
-        config.dataset_config,
-        num_proc=config.num_proc,
-        **config.load_kwargs
-    )
-    
-    if config.split not in dataset:
-        raise ValueError(
-            f"Split '{config.split}' not found in dataset. "
-            f"Available splits: {list(dataset.keys())}"
+    # A split with slice syntax (e.g. "train[:1%]") is passed to load_dataset, which returns that slice;
+    # looking it up as a key of the DatasetDict rejected it as an unknown split.
+    if "[" in config.split:
+        initial_data = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            split=config.split,
+            num_proc=config.num_proc,
+            **config.load_kwargs
         )
-    
-    initial_data = dataset[config.split]
+    else:
+        dataset = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            num_proc=config.num_proc,
+            **config.load_kwargs
+        )
+        if config.split not in dataset:
+            raise ValueError(
+                f"Split '{config.split}' not found in dataset. "
+                f"Available splits: {list(dataset.keys())}"
+            )
+        initial_data = dataset[config.split]
     
     train_testval = initial_data.train_test_split(
         test_size=1.0 - config.train_split_ratio

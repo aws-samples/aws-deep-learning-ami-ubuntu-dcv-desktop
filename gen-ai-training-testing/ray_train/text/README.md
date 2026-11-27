@@ -103,8 +103,9 @@ python text/cpt_ray_train.py \
 |----------|------|-------------|---------|
 | `--hf_model_id` | str | HuggingFace model name | `Qwen/Qwen3-8B` |
 | `--num_train_epochs` | int | Number of training epochs | `3` |
-| `--per_device_train_batch_size` | int | Batch size per device | `1` |
-| `--gradient_accumulation_steps` | int | Gradient accumulation steps | `8` |
+| `--max_steps` | int | If > 0, stop after this many optimizer steps (overrides `--num_train_epochs`; for quick validation runs) | `-1` |
+| `--per_device_train_batch_size` | int | Batch size per device (8× L40S: `1`, see [Tested machines](#tested-machines-and-batch-defaults)) | `2` |
+| `--gradient_accumulation_steps` | int | Gradient accumulation steps (8× L40S: `8`) | `4` |
 | `--learning_rate` | float | Learning rate | `2e-5` |
 | `--warmup_steps` | int | Warmup steps | `1000` |
 | `--max_seq_length` | int | Maximum sequence length | `4096` |
@@ -150,6 +151,22 @@ python text/ray_train_sft.py \
   --hfdc_field_mapping '{"instruction": "instruction", "context": "context", "response": "response"}'
 ```
 
+## Tested machines and batch defaults
+
+These scripts have been tested on **8× NVIDIA L40S 48 GB** and **8× NVIDIA H100 80 GB** (p5.48xlarge). The defaults are
+tuned for 8× H100; both machines use the same effective batch (per-GPU batch × gradient accumulation × 8 GPUs = 64
+sequences) and the same learning rates. On 8× L40S pass the L40S values.
+
+| Script | 8× L40S 48 GB | 8× H100 80 GB (default) | Tested on H100 (Qwen3-8B, Ray Train 2.60.1) |
+|---|---|---|---|
+| `ray_train_sft.py` (LoRA) | 2 × 4 | **8 × 1** | 500 steps, 2.3 s/step, ~46 GB; eval loss 0.898 → 0.881; BERTScore 0.851 (base 0.835) |
+| `ray_train_sft.py --full_ft` | 2 × 4 | **8 × 1** | 300 steps, eval loss 0.972 → 0.919; BERTScore 0.848 |
+| `cpt_ray_train.py` (4,096 tokens) | 1 × 8 | **2 × 4** | 300 steps on 1% of Wikipedia, 4.7 s/step; eval loss 1.917 → 1.889 |
+
+Checkpoints are reported to Ray from rank 0 only (`RankZeroCheckpointReportCallback`): Ray's
+`RayTrainReportCallback` copied each checkpoint on every worker, which for a full fine-tune on shared storage was
+8 × 130 GB per save. `ray_train_sft.py` saves the model only (no optimizer state; it has no resume option).
+
 ## CLI Arguments
 
 ### Core Training Arguments
@@ -163,9 +180,9 @@ python text/ray_train_sft.py \
 | `--lora_dropout` | float | LoRA dropout | `0.1` |
 | `--lora_target_modules` | str | Comma-separated target modules | `q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj` |
 | `--max_steps` | int | Maximum training steps | `10000` |
-| `--per_device_train_batch_size` | int | Batch size per device | `2` |
-| `--per_device_eval_batch_size` | int | Eval batch size per device | `2` |
-| `--gradient_accumulation_steps` | int | Gradient accumulation steps | `4` |
+| `--per_device_train_batch_size` | int | Batch size per device (8× L40S: `2`, see [Tested machines](#tested-machines-and-batch-defaults)) | `8` |
+| `--per_device_eval_batch_size` | int | Eval batch size per device (8× L40S: `2`) | `8` |
+| `--gradient_accumulation_steps` | int | Gradient accumulation steps (8× L40S: `4`) | `1` |
 | `--learning_rate` | float | Learning rate | `5e-5` |
 | `--weight_decay` | float | Weight decay | `0.01` |
 | `--warmup_ratio` | float | Warmup ratio | `0.03` |

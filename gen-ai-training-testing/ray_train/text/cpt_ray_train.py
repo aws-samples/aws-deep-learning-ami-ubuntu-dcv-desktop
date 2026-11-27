@@ -5,6 +5,7 @@ with regular checkpoint saving and resume support. No LoRA — full model
 parameters are trained.
 """
 
+import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
@@ -25,6 +26,7 @@ from ray import train
 from ray.train import ScalingConfig, RunConfig, CheckpointConfig, FailureConfig
 from ray.train.torch import TorchTrainer
 from transformers import (
+    TrainerCallback,
     AutoModelForCausalLM,
     AutoTokenizer,
     TrainingArguments,
@@ -35,6 +37,49 @@ from ray.train.huggingface.transformers import RayTrainReportCallback
 
 from dataset_module import HFDatasetConfig, CPTDataset, prepare_datasets
 
+
+
+class RankZeroCheckpointReportCallback(TrainerCallback):
+    """Report Trainer checkpoints to Ray Train from rank 0 only, without copying them first.
+
+    ray.train.huggingface.transformers.RayTrainReportCallback copies the newest checkpoint to a temporary directory
+    on every worker and reports it from every worker, so Ray persisted it once per worker: for an 8B full fine-tune
+    on shared storage (EFS) that was 8 x 130 GB per save and training stalled for hours. Here every worker reports
+    the metrics (ray.train.report must be called by all workers), and only rank 0 attaches the checkpoint, built from
+    hard links to the Trainer's checkpoint (same layout as before: <ray checkpoint>/checkpoint/).
+    """
+
+    CHECKPOINT_NAME = "checkpoint"
+
+    def __init__(self):
+        self.metrics = {}
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        self.metrics.update({k: v for k, v in (logs or {}).items() if isinstance(v, (int, float))})
+
+    def on_save(self, args, state, control, **kwargs):
+        import os
+        import shutil
+        import ray.train
+        from ray.train import Checkpoint
+        metrics = dict(self.metrics, step=state.global_step)
+        source = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        if ray.train.get_context().get_world_rank() != 0 or not source.is_dir():
+            ray.train.report(metrics)
+            return
+        staging = Path(args.output_dir) / f".ray_report-{state.global_step}"
+        shutil.rmtree(staging, ignore_errors=True)
+        target = staging / self.CHECKPOINT_NAME
+        for root, _, files in os.walk(source):
+            dest = target / Path(root).relative_to(source)
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                try:
+                    os.link(Path(root) / f, dest / f)
+                except OSError:
+                    shutil.copy2(Path(root) / f, dest / f)
+        ray.train.report(metrics, checkpoint=Checkpoint.from_directory(str(staging)))
+        shutil.rmtree(staging, ignore_errors=True)
 
 @dataclass
 class CPTConfig:
@@ -59,9 +104,12 @@ class CPTConfig:
 
     # Training hyperparameters (CPT-specific: epoch-based, no LoRA)
     num_train_epochs: int = 3
-    per_device_train_batch_size: int = 1
-    per_device_eval_batch_size: int = 1
-    gradient_accumulation_steps: int = 8
+    max_steps: int = -1  # > 0 overrides num_train_epochs (quick validation runs)
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 sequences per step on both).
+    per_device_train_batch_size: int = 2
+    per_device_eval_batch_size: int = 2
+    gradient_accumulation_steps: int = 4
     learning_rate: float = 2e-5
     weight_decay: float = 0.01
     warmup_steps: int = 1000
@@ -121,7 +169,9 @@ class CPTConfig:
                   if k in config_fields and not k.startswith("hfdc_") and v is not None}
 
         if hf_config_kwargs:
-            kwargs['hf_dataset_config'] = HFDatasetConfig(**hf_config_kwargs)
+            # start from this script's default hf_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['hf_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['hf_dataset_config'].default_factory(), **hf_config_kwargs)
 
         return cls(**kwargs)
 
@@ -129,6 +179,9 @@ class CPTConfig:
         if self.data_dir is None:
             dataset_name = self.hf_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.hf_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = self.hf_dataset_config.train_split_ratio * 100
             remaining_pct = 100 - train_pct
             val_pct = remaining_pct * (1 - self.hf_dataset_config.val_test_split_ratio)
@@ -246,6 +299,7 @@ def train_func(config_dict: Dict):
     training_args = TrainingArguments(
         output_dir=config.results_dir,
         num_train_epochs=config.num_train_epochs,
+        max_steps=config.max_steps,
         per_device_train_batch_size=config.per_device_train_batch_size,
         per_device_eval_batch_size=config.per_device_eval_batch_size,
         gradient_accumulation_steps=config.gradient_accumulation_steps,
@@ -282,7 +336,7 @@ def train_func(config_dict: Dict):
         eval_dataset=eval_dataset,
         data_collator=data_collator,
         processing_class=tokenizer,
-        callbacks=[RayTrainReportCallback()],
+        callbacks=[RankZeroCheckpointReportCallback()],
     )
 
     trainer.train(resume_from_checkpoint=config.resume_from_checkpoint)
