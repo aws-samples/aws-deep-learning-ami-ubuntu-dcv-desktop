@@ -211,7 +211,9 @@ class SFTDataset(Dataset):
         )
         
         input_ids_list = input_tokenized['input_ids']
-        output_ids_list = output_tokenized['input_ids']
+        # End the target with EOS so the model learns where an answer stops (without it fine-tuned models ran on to
+        # max_tokens at inference; see accelerate/text/dataset_module.py)
+        output_ids_list = output_tokenized['input_ids'] + ([self.tokenizer.eos_token_id] if self.tokenizer.eos_token_id is not None else [])
         
         # Calculate lengths
         input_length = len(input_ids_list)

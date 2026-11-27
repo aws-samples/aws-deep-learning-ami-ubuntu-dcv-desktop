@@ -46,7 +46,10 @@ class SFTDataset(Dataset):
     
     def __getitem__(self, idx):
         sample = self.samples[idx]
-        full_text = sample['input'] + sample['output']
+        # End the target with EOS so the model learns where an answer stops. Without it the fine-tuned model ran on
+        # to max_tokens at inference (median 2,466 characters against 447 in the references; Megatron-Bridge SFT,
+        # which appends EOS, stopped at a median of 212 and scored BERTScore 0.905 against 0.851 here).
+        full_text = sample['input'] + sample['output'] + (self.tokenizer.eos_token or '')
         
         tokenized = self.tokenizer(
             full_text,
