@@ -24,7 +24,7 @@ from transformers import (
 
 # Import adapter components
 from adapters.registry import get_adapter_for_model, print_supported_models
-from base.base_dataset import VLMCPTDataset
+from base.base_dataset import VLMCPTDataset, VLMDataCollator
 from dataset_module import VLMDatasetConfig, prepare_vlm_datasets, get_converter_for_dataset
 
 
@@ -41,9 +41,11 @@ class VLMCPTConfig:
 
     # Training hyperparameters (CPT-specific defaults)
     num_train_epochs: int = 3
-    per_device_train_batch_size: int = 1  # Must be 1 for dynamic resolution
-    per_device_eval_batch_size: int = 1
-    gradient_accumulation_steps: int = 16
+    max_steps: int = -1  # > 0 overrides num_train_epochs (quick validation runs)
+    # 8x H100 80GB (8x L40S 48GB: 1 x 16; see README.md); VLMDataCollator pads samples of different lengths
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+    gradient_accumulation_steps: int = 2
     learning_rate: float = 2e-5
     weight_decay: float = 0.01
     warmup_steps: int = 1000
@@ -87,6 +89,12 @@ class VLMCPTConfig:
         if self.data_dir is None and self.hf_dataset_name is not None:
             dataset_name = self.hf_dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = self.hf_split or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
+            # and so is the sample limit, or a --hf_max_samples subset and the full dataset share one cache
+            if getattr(self, "hf_max_samples", None):
+                dataset_config += f"_n{self.hf_max_samples}"
             train_pct = self.hf_train_split_ratio * 100
             remaining_pct = 100 - train_pct
             val_pct = remaining_pct * (1 - self.hf_val_test_split_ratio)
@@ -215,6 +223,7 @@ def train(config: VLMCPTConfig):
     training_args = TrainingArguments(
         output_dir=config.output_dir,
         num_train_epochs=config.num_train_epochs,
+        max_steps=config.max_steps,
         per_device_train_batch_size=config.per_device_train_batch_size,
         per_device_eval_batch_size=config.per_device_eval_batch_size,
         gradient_accumulation_steps=config.gradient_accumulation_steps,
@@ -238,10 +247,11 @@ def train(config: VLMCPTConfig):
         ddp_find_unused_parameters=False,
     )
 
-    # Trainer (no data collator needed with batch_size=1)
+    # Trainer; the collator pads samples of different lengths, so the per-device batch size can exceed 1
     trainer = Trainer(
         model=model,
         args=training_args,
+        data_collator=VLMDataCollator(tokenizer.pad_token_id),
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         processing_class=tokenizer,
@@ -261,6 +271,10 @@ def train(config: VLMCPTConfig):
     print(f"Saving final model to: {final_dir}")
     print("=" * 80 + "\n")
 
+    # Under FSDP with SHARDED_STATE_DICT, save_model wrote no model files (final/ held only the processor).
+    # Gather a full state dict for the final save: a LoRA adapter or a full model that from_pretrained loads.
+    if getattr(trainer, "is_fsdp_enabled", False):
+        trainer.accelerator.state.fsdp_plugin.set_state_dict_type("FULL_STATE_DICT")
     trainer.save_model(final_dir)
     processor.save_pretrained(final_dir)
 
@@ -279,9 +293,10 @@ def main():
 
     # Training
     parser.add_argument("--num_train_epochs", type=int, default=3)
-    parser.add_argument("--per_device_train_batch_size", type=int, default=1)
-    parser.add_argument("--per_device_eval_batch_size", type=int, default=1)
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=16)
+    parser.add_argument("--max_steps", type=int, default=-1, help="> 0 overrides --num_train_epochs")
+    parser.add_argument("--per_device_train_batch_size", type=int, default=8)
+    parser.add_argument("--per_device_eval_batch_size", type=int, default=8)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=2)
     parser.add_argument("--learning_rate", type=float, default=2e-5)
     parser.add_argument("--weight_decay", type=float, default=0.01)
     parser.add_argument("--warmup_steps", type=int, default=1000)
@@ -333,6 +348,7 @@ def main():
         trust_remote_code=args.trust_remote_code,
         freeze_vision_encoder=args.freeze_vision_encoder,
         num_train_epochs=args.num_train_epochs,
+        max_steps=args.max_steps,
         per_device_train_batch_size=args.per_device_train_batch_size,
         per_device_eval_batch_size=args.per_device_eval_batch_size,
         gradient_accumulation_steps=args.gradient_accumulation_steps,

@@ -29,12 +29,55 @@ from transformers import (
     EarlyStoppingCallback,
 )
 from ray.train.huggingface.transformers import RayTrainReportCallback
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from peft import LoraConfig, get_peft_model
 
 from adapters.registry import get_adapter_for_model, print_supported_models
-from base.base_dataset import VLMDataset
+from base.base_dataset import VLMDataset, VLMDataCollator
 from dataset_module import VLMDatasetConfig, prepare_vlm_datasets, get_converter_for_dataset
 
+
+
+class RankZeroCheckpointReportCallback(TrainerCallback):
+    """Report Trainer checkpoints to Ray Train from rank 0 only, without copying them first.
+
+    ray.train.huggingface.transformers.RayTrainReportCallback copies the newest checkpoint to a temporary directory
+    on every worker and reports it from every worker, so Ray persisted it once per worker: for an 8B full fine-tune
+    on shared storage (EFS) that was 8 x 130 GB per save and training stalled for hours. Here every worker reports
+    the metrics (ray.train.report must be called by all workers), and only rank 0 attaches the checkpoint, built from
+    hard links to the Trainer's checkpoint (same layout as before: <ray checkpoint>/checkpoint/).
+    """
+
+    CHECKPOINT_NAME = "checkpoint"
+
+    def __init__(self):
+        self.metrics = {}
+
+    def on_log(self, args, state, control, logs=None, **kwargs):
+        self.metrics.update({k: v for k, v in (logs or {}).items() if isinstance(v, (int, float))})
+
+    def on_save(self, args, state, control, **kwargs):
+        import os
+        import shutil
+        import ray.train
+        from ray.train import Checkpoint
+        metrics = dict(self.metrics, step=state.global_step)
+        source = Path(args.output_dir) / f"checkpoint-{state.global_step}"
+        if ray.train.get_context().get_world_rank() != 0 or not source.is_dir():
+            ray.train.report(metrics)
+            return
+        staging = Path(args.output_dir) / f".ray_report-{state.global_step}"
+        shutil.rmtree(staging, ignore_errors=True)
+        target = staging / self.CHECKPOINT_NAME
+        for root, _, files in os.walk(source):
+            dest = target / Path(root).relative_to(source)
+            dest.mkdir(parents=True, exist_ok=True)
+            for f in files:
+                try:
+                    os.link(Path(root) / f, dest / f)
+                except OSError:
+                    shutil.copy2(Path(root) / f, dest / f)
+        ray.train.report(metrics, checkpoint=Checkpoint.from_directory(str(staging)))
+        shutil.rmtree(staging, ignore_errors=True)
 
 class SaveOnBestMetricCallback(TrainerCallback):
     """Save checkpoint only when metric improves."""
@@ -77,9 +120,10 @@ class VLMConfig:
     
     # Training
     max_steps: int = 10000
-    per_device_train_batch_size: int = 1
-    per_device_eval_batch_size: int = 1
-    gradient_accumulation_steps: int = 16
+    # 8x H100 80GB (8x L40S 48GB: 1 x 16; see README.md); VLMDataCollator pads samples of different lengths
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+    gradient_accumulation_steps: int = 2
     learning_rate: float = 2e-5
     weight_decay: float = 0.01
     warmup_steps: int = 100
@@ -123,6 +167,12 @@ class VLMConfig:
         if self.data_dir is None and self.hf_dataset_name is not None:
             dataset_name = self.hf_dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = self.hf_split or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
+            # and so is the sample limit, or a --hf_max_samples subset and the full dataset share one cache
+            if getattr(self, "hf_max_samples", None):
+                dataset_config += f"_n{self.hf_max_samples}"
             train_pct = int(self.hf_train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.hf_val_test_split_ratio))
@@ -227,13 +277,15 @@ def train_func(config_dict: Dict):
         is_test=False
     )
     
+    # Same label masking as training (assistant turns only): is_test=True left the prompt and the image
+    # placeholder tokens in the labels, so eval loss (9-13) did not measure what training optimises (~2)
     eval_dataset = VLMDataset(
         data_path=Path(config.data_dir) / "validation.jsonl",
         adapter=adapter,
         processor=processor,
         tokenizer=tokenizer,
         max_seq_length=config.max_seq_length,
-        is_test=True
+        is_test=False
     )
     
     if rank == 0:
@@ -249,7 +301,10 @@ def train_func(config_dict: Dict):
     
     # Apply LoRA if not full fine-tuning
     if not config.full_ft:
-        model = prepare_model_for_kbit_training(model)
+        # prepare_model_for_kbit_training is for k-bit (4/8-bit) quantized models; on this unquantized bf16 model it
+        # casts every parameter to fp32 (twice the weight memory, several times slower steps). Gradient
+        # checkpointing with frozen embeddings only needs the inputs to require grad:
+        model.enable_input_require_grads()
         lora_target_modules = adapter.get_lora_target_modules(
             include_vision=config.lora_on_vision
         )
@@ -315,14 +370,16 @@ def train_func(config_dict: Dict):
         gradient_checkpointing_kwargs={"use_reentrant": False},
     )
     
+    # the collator pads samples of different lengths, so the per-device batch size can exceed 1
     trainer = Trainer(
         model=model,
         args=training_args,
+        data_collator=VLMDataCollator(tokenizer.pad_token_id),
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         processing_class=tokenizer,
         callbacks=[
-            RayTrainReportCallback(),
+            RankZeroCheckpointReportCallback(),
             SaveOnBestMetricCallback(),
             EarlyStoppingCallback(
                 early_stopping_patience=config.early_stopping_patience,
@@ -370,9 +427,9 @@ def parse_args():
     
     # Training
     parser.add_argument("--max_steps", type=int, default=10000)
-    parser.add_argument("--per_device_train_batch_size", type=int, default=1)
-    parser.add_argument("--per_device_eval_batch_size", type=int, default=1)
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=16)
+    parser.add_argument("--per_device_train_batch_size", type=int, default=8)
+    parser.add_argument("--per_device_eval_batch_size", type=int, default=8)
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=2)
     parser.add_argument("--learning_rate", type=float, default=2e-5)
     parser.add_argument("--weight_decay", type=float, default=0.01)
     parser.add_argument("--warmup_steps", type=int, default=100)

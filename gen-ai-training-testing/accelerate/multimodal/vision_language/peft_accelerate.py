@@ -18,7 +18,7 @@ from transformers import (
     TrainingArguments,
     EarlyStoppingCallback,
 )
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from peft import LoraConfig, get_peft_model
 
 # Add parent directories to path
 sys.path.insert(0, str(Path(__file__).parent.parent.parent))
@@ -26,7 +26,7 @@ from shared.callbacks import SaveOnBestMetricCallback
 
 # Import adapter components
 from adapters.registry import get_adapter_for_model, list_supported_models, print_supported_models
-from base.base_dataset import VLMDataset
+from base.base_dataset import VLMDataset, VLMDataCollator
 from dataset_module import VLMDatasetConfig, prepare_vlm_datasets, get_converter_for_dataset
 
 
@@ -50,9 +50,10 @@ class VLMTrainingConfig:
     
     # Training hyperparameters
     max_steps: int = 10000
-    per_device_train_batch_size: int = 1  # Must be 1 for dynamic resolution
-    per_device_eval_batch_size: int = 1  # Must be 1 for dynamic resolution
-    gradient_accumulation_steps: int = 16  # Increased to compensate for batch_size=1
+    # 8x H100 80GB (8x L40S 48GB: 1 x 16; see README.md); VLMDataCollator pads samples of different lengths
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+    gradient_accumulation_steps: int = 2
     learning_rate: float = 2e-5
     weight_decay: float = 0.01
     warmup_steps: int = 100
@@ -95,6 +96,12 @@ class VLMTrainingConfig:
         if self.data_dir is None and self.hf_dataset_name is not None:
             dataset_name = self.hf_dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = self.hf_split or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
+            # and so is the sample limit, or a --hf_max_samples subset and the full dataset share one cache
+            if getattr(self, "hf_max_samples", None):
+                dataset_config += f"_n{self.hf_max_samples}"
             train_pct = int(self.hf_train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.hf_val_test_split_ratio))
@@ -179,7 +186,10 @@ def train(config: VLMTrainingConfig):
         print(f"LoRA target modules: {lora_target_modules}")
         
         # Prepare model for k-bit training (even without quantization, this helps)
-        model = prepare_model_for_kbit_training(model)
+        # prepare_model_for_kbit_training is for k-bit (4/8-bit) quantized models; on this unquantized bf16 model it
+        # casts every parameter to fp32 (twice the weight memory, several times slower steps). Gradient
+        # checkpointing with frozen embeddings only needs the inputs to require grad:
+        model.enable_input_require_grads()
         
         peft_config = LoraConfig(
             r=config.lora_rank,
@@ -242,13 +252,15 @@ def train(config: VLMTrainingConfig):
         is_test=False
     )
     
+    # Same label masking as training (assistant turns only): is_test=True left the prompt and the image
+    # placeholder tokens in the labels, so eval loss (9-13) did not measure what training optimises (~2)
     eval_dataset = VLMDataset(
         data_path=Path(config.data_dir) / "validation.jsonl",
         adapter=adapter,
         processor=processor,
         tokenizer=tokenizer,
         max_seq_length=config.max_seq_length,
-        is_test=True
+        is_test=False
     )
     
     # Limit eval samples if specified
@@ -284,10 +296,11 @@ def train(config: VLMTrainingConfig):
         gradient_checkpointing_kwargs={"use_reentrant": False},
     )
     
-    # Trainer (no custom data collator needed with batch_size=1)
+    # Trainer; the collator pads samples of different lengths, so the per-device batch size can exceed 1
     trainer = Trainer(
         model=model,
         args=training_args,
+        data_collator=VLMDataCollator(tokenizer.pad_token_id),
         train_dataset=train_dataset,
         eval_dataset=eval_dataset,
         callbacks=[
@@ -314,6 +327,10 @@ def train(config: VLMTrainingConfig):
     final_dir = f"{config.output_dir}/final"
     print(f"\nSaving final model to {final_dir}")
     
+    # Under FSDP with SHARDED_STATE_DICT, save_model wrote no model files (final/ held only the processor).
+    # Gather a full state dict for the final save: a LoRA adapter or a full model that from_pretrained loads.
+    if getattr(trainer, "is_fsdp_enabled", False):
+        trainer.accelerator.state.fsdp_plugin.set_state_dict_type("FULL_STATE_DICT")
     trainer.save_model(final_dir)
     processor.save_pretrained(final_dir)
     
@@ -353,11 +370,11 @@ def main():
     
     # Training settings
     parser.add_argument("--max_steps", type=int, default=10000)
-    parser.add_argument("--per_device_train_batch_size", type=int, default=1,
-                       help="Batch size per device (must be 1 for dynamic resolution)")
-    parser.add_argument("--per_device_eval_batch_size", type=int, default=1,
-                       help="Eval batch size per device (must be 1 for dynamic resolution)")
-    parser.add_argument("--gradient_accumulation_steps", type=int, default=16)
+    parser.add_argument("--per_device_train_batch_size", type=int, default=8,
+                       help="Batch size per device (8x H100; 8x L40S: 1). Samples of different lengths are padded by VLMDataCollator")
+    parser.add_argument("--per_device_eval_batch_size", type=int, default=8,
+                       help="Eval batch size per device (8x H100; 8x L40S: 1)")
+    parser.add_argument("--gradient_accumulation_steps", type=int, default=2)
     parser.add_argument("--learning_rate", type=float, default=2e-5)
     parser.add_argument("--weight_decay", type=float, default=0.01)
     parser.add_argument("--warmup_steps", type=int, default=100)

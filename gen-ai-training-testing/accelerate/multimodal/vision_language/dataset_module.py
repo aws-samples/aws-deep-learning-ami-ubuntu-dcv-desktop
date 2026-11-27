@@ -73,21 +73,31 @@ def prepare_vlm_datasets(config: VLMDatasetConfig, dataset_root: str):
     print(f"Loading vision-language dataset '{config.dataset_name}'...")
     
     # Load dataset
-    dataset = load_dataset(
-        config.dataset_name,
-        config.dataset_config,
-        num_proc=config.num_proc,
-        trust_remote_code=True,
-        **config.load_kwargs
-    )
-    
-    if config.split not in dataset:
-        raise ValueError(
-            f"Split '{config.split}' not found in dataset. "
-            f"Available splits: {list(dataset.keys())}"
+    # A split with slice syntax (e.g. "train[:1%]") is passed to load_dataset, which returns that slice;
+    # looking it up as a key of the DatasetDict rejected it as an unknown split.
+    if "[" in config.split:
+        initial_data = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            split=config.split,
+            num_proc=config.num_proc,
+            trust_remote_code=True,
+            **config.load_kwargs
         )
-    
-    initial_data = dataset[config.split]
+    else:
+        dataset = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            num_proc=config.num_proc,
+            trust_remote_code=True,
+            **config.load_kwargs
+        )
+        if config.split not in dataset:
+            raise ValueError(
+                f"Split '{config.split}' not found in dataset. "
+                f"Available splits: {list(dataset.keys())}"
+            )
+        initial_data = dataset[config.split]
     
     # Limit dataset size if specified (for testing)
     if config.max_samples is not None and len(initial_data) > config.max_samples:
@@ -139,19 +149,22 @@ def prepare_vlm_datasets(config: VLMDatasetConfig, dataset_root: str):
         split_dataset['train'], 
         dataset_root / "training.jsonl", 
         config,
-        dataset_root
+        dataset_root,
+        index_offset=0
     )
     _convert_vlm_dataset_to_jsonl(
         split_dataset['val'], 
         dataset_root / "validation.jsonl", 
         config,
-        dataset_root
+        dataset_root,
+        index_offset=len(split_dataset['train'])
     )
     _convert_vlm_dataset_to_jsonl(
         split_dataset['test'], 
         dataset_root / "test.jsonl", 
         config,
-        dataset_root
+        dataset_root,
+        index_offset=len(split_dataset['train']) + len(split_dataset['val'])
     )
     
     marker_file.write_text('ready')
@@ -162,7 +175,8 @@ def _convert_vlm_dataset_to_jsonl(
     dataset, 
     path: Path, 
     config: VLMDatasetConfig,
-    dataset_root: Path
+    dataset_root: Path,
+    index_offset: int = 0
 ):
     """Convert HuggingFace vision-language dataset to JSONL format."""
     total_samples = len(dataset)
@@ -181,7 +195,9 @@ def _convert_vlm_dataset_to_jsonl(
         
         # Process batch
         for i in range(len(batch[config.image_field])):
-            idx = batch_start + i
+            # unique across splits: images are saved as image_{idx}.jpg in one directory shared by all splits, and
+            # with per-split indices the validation and test images overwrote the first training images
+            idx = index_offset + batch_start + i
             try:
                 # Reconstruct sample dict from batch
                 sample = {key: batch[key][i] for key in batch.keys()}

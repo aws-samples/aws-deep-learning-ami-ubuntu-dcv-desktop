@@ -338,9 +338,27 @@ accelerate launch --config_file peft_accelerate_config.yaml multimodal/vision_la
 | `--lora_rank` | 64 | LoRA rank |
 | `--lora_alpha` | 16 | LoRA alpha |
 | `--max_steps` | 10000 | Training steps |
-| `--per_device_train_batch_size` | 2 | Batch size per GPU |
-| `--gradient_accumulation_steps` | 8 | Gradient accumulation |
+| `--per_device_train_batch_size` | 8 | Batch size per GPU (8× L40S: 1; see [Tested machines](#tested-machines-and-batch-defaults)) |
+| `--gradient_accumulation_steps` | 2 | Gradient accumulation (8× L40S: 16) |
 | `--learning_rate` | 2e-5 | Learning rate |
+
+### Tested machines and batch defaults
+
+These scripts have been tested on **8× NVIDIA L40S 48 GB** and **8× NVIDIA H100 80 GB** (p5.48xlarge). The defaults are
+tuned for 8× H100; both machines use the same effective batch of 128 samples per step (per-GPU batch × gradient
+accumulation × 8 GPUs). Per-GPU batches above 1 are padded by `VLMDataCollator` (`base/base_dataset.py`); before it,
+only a batch size of 1 worked.
+
+| Script | 8× L40S 48 GB: per-GPU batch × accum | 8× H100 80 GB (default) | H100 s/step, 1 × 16 → 8 × 2 | H100 peak GPU memory |
+|---|---|---|---|---|
+| `peft_accelerate.py` (LoRA) | 1 × 16 | **8 × 2** | 29.8 → 4.2 | 32 GB |
+| `peft_accelerate.py --full_ft` | 1 × 16 | **8 × 2** | 9.7 → 2.9 | 62 GB |
+| `cpt_accelerate.py` (4,096 tokens) | 1 × 16 | **8 × 2** | — → 3.1 | 62 GB |
+
+Qwen3-VL-8B-Instruct, LLaVA-NeXT-Data (40,000-sample subset), FSDP over 8 GPUs, vision encoder frozen, 20-step
+measurements on p5.48xlarge. LoRA at 16 × 1 is faster still (3.1 s/step, 56 GB) but leaves less room for long samples
+(`--max_seq_length` 8,192). On 8× L40S pass `--per_device_train_batch_size 1 --per_device_eval_batch_size 1
+--gradient_accumulation_steps 16`.
 
 ### Advanced Options
 
@@ -361,10 +379,9 @@ accelerate launch --config_file peft_accelerate_config.yaml multimodal/vision_la
 ## GPU Requirements
 
 ### Qwen3-VL-8B (Recommended)
-- **GPUs**: 8x A100 80GB
-- **Batch size**: 1 per device (required for dynamic resolution)
-- **Gradient accumulation**: 16 steps (effective batch size = 128)
-- **Memory**: ~50GB per GPU with frozen vision encoder
+- **GPUs**: tested on 8× H100 80GB and 8× L40S 48GB (see [Tested machines](#tested-machines-and-batch-defaults))
+- **Batch**: 128 samples per step on both (H100: 8 per device × 2 accumulation; L40S: 1 × 16)
+- **Memory (H100, frozen vision encoder)**: 32 GB per GPU with LoRA, 62 GB with full fine-tuning
 
 ## Key Features
 

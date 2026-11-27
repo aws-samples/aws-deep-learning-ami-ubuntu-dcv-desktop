@@ -279,9 +279,23 @@ class VLMCPTDataset(VLMDataset):
     """
     Vision-language dataset for Continual Pre-Training.
 
-    Same as VLMDataset but all tokens are training targets (no label masking).
-    Used when extending a VLM's knowledge with domain-specific image+text or text-only data.
+    Same as VLMDataset but all text tokens are training targets (no instruction masking); image/video placeholder
+    tokens are masked. Used when extending a VLM's knowledge with domain-specific image+text or text-only data.
     """
+
+    _VISION_PLACEHOLDERS = ("<|image_pad|>", "<|video_pad|>", "<image>", "<video>")
+
+    def _vision_placeholder_ids(self) -> torch.Tensor:
+        if getattr(self, "_placeholder_ids", None) is None:
+            tok = self.tokenizer
+            unk = getattr(tok, "unk_token_id", None)
+            ids = set()
+            for t in self._VISION_PLACEHOLDERS:
+                i = tok.convert_tokens_to_ids(t)
+                if isinstance(i, int) and i >= 0 and i != unk:
+                    ids.add(i)
+            self._placeholder_ids = torch.tensor(sorted(ids), dtype=torch.long)
+        return self._placeholder_ids
 
     def __getitem__(self, idx) -> Dict[str, Any]:
         sample = self.samples[idx]
@@ -301,8 +315,11 @@ class VLMCPTDataset(VLMDataset):
             input_ids, pixel_values, image_grid_thw, attention_mask, mm_token_type_ids, _ = \
                 self._fit_to_seq_length(sample, image)
 
-            # CPT: all tokens are training targets — no label masking
+            # CPT: every text token is a training target. The image/video placeholder tokens are not: the model sees
+            # vision features at those positions and was never trained to predict the next placeholder, so they
+            # dominated the loss (11.1 at step 0 for Qwen3-VL-8B) and training mostly learned to emit placeholders.
             labels = input_ids.clone()
+            labels[torch.isin(labels, self._vision_placeholder_ids())] = -100
 
             result = {
                 'input_ids': input_ids,
@@ -331,3 +348,36 @@ class VLMCPTDataset(VLMDataset):
                 'attention_mask': torch.zeros_like(dummy_input_ids)
             }
 
+
+
+class VLMDataCollator:
+    """Batch VLM samples of different lengths (per-device batch size > 1).
+
+    The default collator stacked the per-sample tensors, which only works at batch size 1. Text tensors are right-padded
+    (input_ids with the pad token, labels with -100, attention_mask and mm_token_type_ids with 0). Vision tensors follow
+    the processor's batch layout: pixel_values of all images concatenated along the patch dimension and image_grid_thw
+    stacked to [num_images, 3].
+    """
+
+    def __init__(self, pad_token_id: int):
+        self.pad_token_id = pad_token_id
+
+    def __call__(self, features):
+        pad = {"input_ids": self.pad_token_id, "labels": -100, "attention_mask": 0, "mm_token_type_ids": 0}
+        batch = {}
+        max_len = max(f["input_ids"].shape[-1] for f in features)
+        for key, value in pad.items():
+            if not all(key in f for f in features):
+                continue
+            rows = []
+            for f in features:
+                t = f[key].reshape(-1)
+                rows.append(torch.cat([t, t.new_full((max_len - t.shape[0],), value)]))
+            batch[key] = torch.stack(rows)
+        with_images = [f for f in features if "image_grid_thw" in f and "pixel_values" in f]
+        if with_images:
+            pv = [f["pixel_values"] for f in with_images]
+            pv = [p.reshape(-1, p.shape[-1]) if p.dim() > 2 else p for p in pv]
+            batch["pixel_values"] = torch.cat(pv, dim=0)
+            batch["image_grid_thw"] = torch.cat([f["image_grid_thw"].reshape(-1, 3) for f in with_images], dim=0)
+        return batch

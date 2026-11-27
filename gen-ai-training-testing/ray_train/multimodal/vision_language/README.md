@@ -320,8 +320,8 @@ python multimodal/vision_language/ray_train_vlm.py \
 | `--lora_rank` | 64 | LoRA rank |
 | `--lora_alpha` | 16 | LoRA alpha |
 | `--max_steps` | 10000 | Training steps |
-| `--per_device_train_batch_size` | 1 | Batch size per GPU |
-| `--gradient_accumulation_steps` | 16 | Gradient accumulation |
+| `--per_device_train_batch_size` | 8 | Batch size per GPU (8× L40S: 1) |
+| `--gradient_accumulation_steps` | 2 | Gradient accumulation (8× L40S: 16) |
 | `--learning_rate` | 2e-5 | Learning rate |
 | `--early_stopping_patience` | 3 | Early stopping patience |
 
@@ -344,10 +344,11 @@ python multimodal/vision_language/ray_train_vlm.py \
 ## GPU Requirements
 
 ### Qwen3-VL-8B (Recommended)
-- **GPUs**: 8x A100 80GB
-- **Batch size**: 1 per device (required for dynamic resolution)
-- **Gradient accumulation**: 16 steps (effective batch size = 128)
-- **Memory**: ~50GB per GPU with frozen vision encoder
+- **Tested on**: 8× H100 80GB (p5.48xlarge) and 8× L40S 48GB; 128 samples per step on both
+  (H100 default: 8 per device × 2 accumulation; L40S: 1 × 16). Per-device batches above 1 are padded by
+  `VLMDataCollator` (`base/base_dataset.py`).
+- **H100, Qwen3-VL-8B, LLaVA-NeXT 40k subset, 300 steps**: LoRA SFT 955 s, eval loss 1.211 → 1.052; CPT eval loss
+  0.837 → 0.804 (image placeholder tokens are masked from the CPT labels)
 
 ## Key Features
 
@@ -441,6 +442,12 @@ ADAPTER_REGISTRY = {
 ## Checkpoint Conversion and Testing
 
 After training, convert Ray Train FSDP checkpoints to HuggingFace format and test them using the shared utilities:
+
+> **Note (tested on H100):** `shared/convert_checkpoint_to_hf.py` and `shared/test_checkpoint.py` are text-only
+> (`AutoModelForCausalLM`, Ray's text checkpoint layout); the VLM scripts write FSDP `SHARDED_STATE_DICT`
+> checkpoints (`checkpoint/pytorch_model_fsdp_0`). A VLM LoRA checkpoint can be loaded by building the PEFT model
+> (`AutoModelForImageTextToText` + the same `LoraConfig`) and filling it with
+> `accelerate/shared/fsdp_checkpoint.py:load_fsdp_checkpoint(model, ".../pytorch_model_fsdp_0", lora=True)`.
 
 ### Convert Checkpoint
 
