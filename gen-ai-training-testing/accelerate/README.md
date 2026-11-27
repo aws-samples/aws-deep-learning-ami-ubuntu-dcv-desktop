@@ -20,6 +20,11 @@ docker run --gpus all -it --rm \
   accelerate:latest
 ```
 
+The container sets `HOME=/app`, so prepared datasets (`datasets/`), checkpoints (`results/`) and the Hugging Face model
+cache (`.cache/`) are written under this directory on the host (git-ignored). The container runs as root, so these files
+are owned by root on the host (remove them with `sudo rm -rf`).
+Models need tens of GB each; mount a larger disk at `/app` if the repository's disk is small.
+
 Inside the container, navigate to the accelerate directory:
 ```bash
 cd /app

@@ -21,8 +21,7 @@ This directory provides four frameworks for fine-tuning LLMs with Parameter-Effi
 * Docker containerization for reproducibility
 
 **Supported Hardware:**
-* NVIDIA GPUs (A100, H100, etc.)
-* AWS Trainium/Inferentia (NeMo 2.0 only)
+* NVIDIA GPUs (A100, H100, etc.). None of the four frameworks supports AWS Trainium/Inferentia.
 
 ## Quick Comparison
 
@@ -42,7 +41,6 @@ NVIDIA's enterprise framework built on Megatron-LM for training very large model
 **Key Features:**
 * Tensor and pipeline parallelism for 100B+ parameter models
 * Megatron-LM optimizations for maximum performance
-* Native support for AWS Trainium/Inferentia
 * Advanced memory optimizations (activation checkpointing, CPU offload)
 * Comprehensive monitoring and profiling tools
 
@@ -196,7 +194,7 @@ All frameworks support Tensorboard and Wandb logging backends.
 
 ## Requirements
 
-* AWS Deep Learning Desktop with GPU or Neuron instances
+* AWS Deep Learning Desktop with NVIDIA GPU instances
 * Docker and Docker Compose
 * HuggingFace account and access token (for gated models)
 * EFS mounted at `/home/ubuntu/efs` for model/dataset caching

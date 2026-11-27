@@ -1,0 +1,8 @@
+# The accelerate and ray_train containers set HOME=/app (the mounted framework directory), so prepared datasets,
+# checkpoints and the Hugging Face cache land in <framework>/datasets, <framework>/results and <framework>/.cache.
+*/datasets/
+*/results/
+*/.cache/
+*/.triton/
+*/.config/
+*/.local/
