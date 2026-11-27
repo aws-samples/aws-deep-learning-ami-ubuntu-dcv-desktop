@@ -134,7 +134,8 @@ if [ "$SKIP_CONVERT_REWARD" = false ]; then
     echo "================================================================================"
     python shared/convert_checkpoint_to_hf.py \
         --base_model "$BASE_MODEL" \
-        --checkpoints_dir "results/reward_$BASE_MODEL"
+        --checkpoints_dir "$HOME/results/reward_$BASE_MODEL" \
+        --full_ft --sequence_classification
     echo ""
     echo "✓ Reward model checkpoint conversion completed"
     echo ""

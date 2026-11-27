@@ -4,8 +4,10 @@ import os
 import re
 from pathlib import Path
 from dataclasses import dataclass, fields, MISSING
-from transformers import AutoModelForCausalLM, AutoTokenizer
+from transformers import AutoModelForCausalLM, AutoModelForSequenceClassification, AutoTokenizer
 from peft import get_peft_model, LoraConfig, TaskType
+
+from fsdp_checkpoint import load_fsdp_checkpoint
 
 
 @dataclass
@@ -16,6 +18,9 @@ class Config:
     
     # Training mode
     full_ft: bool = False
+    # Reward models (text/reward_model_accelerate.py) are AutoModelForSequenceClassification with one label and a
+    # trained score head; converting them as a causal LM drops the head, and PPO then loads a random one.
+    sequence_classification: bool = False
     
     # LoRA settings (only used when full_ft=False)
     lora_rank: int = 32
@@ -113,12 +118,17 @@ def convert_accelerate_to_hf(
     
     # Load base model
     print(f"Loading base model: {base_model_id}")
-    base_model = AutoModelForCausalLM.from_pretrained(
+    model_cls = AutoModelForSequenceClassification if config.sequence_classification else AutoModelForCausalLM
+    extra = {"num_labels": 1} if config.sequence_classification else {}
+    base_model = model_cls.from_pretrained(
         base_model_id,
         dtype=torch.bfloat16,
         device_map="auto",
         trust_remote_code=True,
+        **extra,
     )
+    if config.sequence_classification:
+        base_model.config.pad_token_id = tokenizer.pad_token_id
     
     # Apply LoRA config only if not full fine-tuning
     if not config.full_ft:
@@ -138,9 +148,8 @@ def convert_accelerate_to_hf(
     # Load FSDP checkpoint
     print("Loading FSDP checkpoint weights...")
     fsdp_checkpoint_dir = Path(checkpoint_path) / "pytorch_model_fsdp_0"
-    state_dict = {}
-    dcp.load(state_dict, checkpoint_id=str(fsdp_checkpoint_dir))
-    model.load_state_dict(state_dict, strict=False)
+    # dcp.load into an empty dict loads nothing; load_fsdp_checkpoint maps the keys and fails loudly on mismatch.
+    load_fsdp_checkpoint(model, fsdp_checkpoint_dir, lora=not config.full_ft)
     print("✓ Checkpoint loaded")
     
     if config.full_ft:

@@ -126,8 +126,9 @@ accelerate launch --config_file cpt_accelerate_config.yaml text/cpt_accelerate.p
 |----------|------|-------------|---------|
 | `--hf_model_id` | str | HuggingFace model name | `Qwen/Qwen3-8B` |
 | `--num_train_epochs` | int | Number of training epochs | `3` |
-| `--per_device_train_batch_size` | int | Batch size per device | `2` |
-| `--gradient_accumulation_steps` | int | Gradient accumulation steps | `4` |
+| `--max_steps` | int | If > 0, stop after this many optimizer steps (overrides `--num_train_epochs`; for quick validation runs) | `-1` |
+| `--per_device_train_batch_size` | int | Batch size per device (8×L40S: `1`, see [Tested machines](#tested-machines-and-batch-defaults)) | `2` |
+| `--gradient_accumulation_steps` | int | Gradient accumulation steps (8×L40S: `8`) | `4` |
 | `--learning_rate` | float | Learning rate | `2e-5` |
 | `--warmup_steps` | int | Warmup steps | `1000` |
 | `--max_seq_length` | int | Maximum sequence length | `4096` |
@@ -182,8 +183,7 @@ python shared/convert_checkpoint_to_hf.py --base_model "Qwen/Qwen3-8B"
 # Step 3: DPO Training
 accelerate launch --config_file peft_accelerate_config.yaml text/dpo_accelerate.py \
   --hf_model_id "Qwen/Qwen3-8B" \
-  --beta 0.1 \
-  --learning_rate 5e-7
+  --beta 0.1
 ```
 
 #### DPO Configuration
@@ -192,7 +192,7 @@ Key DPO hyperparameters:
 
 - `sft_model_path`: Path to SFT checkpoint (used as policy initialization)
 - `beta`: KL divergence penalty coefficient (default: 0.1, typical range: 0.1-0.5)
-- `learning_rate`: Learning rate (default: 5e-7, lower than SFT)
+- `learning_rate`: Learning rate (default: 5e-5 with LoRA, 5e-7 with `--full_ft`; with LoRA, 5e-7 and 5e-6 left the policy at chance, eval loss 0.693 after 200 steps)
 - `max_steps`: Training steps (default: 10000)
 - `rmdc_dataset_name`: Preference dataset (default: "Anthropic/hh-rlhf")
 
@@ -226,6 +226,27 @@ bash text/run_ppo_pipeline.sh --skip-reward  # Use existing reward model
 # Pass additional arguments to training scripts
 bash text/run_ppo_pipeline.sh --max_steps 5000 --learning_rate 1e-4
 ```
+
+#### PPO configuration
+
+`ppo_accelerate.py` options that set where models live, what vLLM samples from, and how the value head trains:
+
+| Argument | Default | What it does |
+|---|---|---|
+| `--per_device_batch_size` | `4` | Prompts per GPU per PPO step (8× H100); 8× L40S: `1`. One optimizer step per PPO epoch; `--gradient_accumulation_steps` is not used |
+| `--max_prompt_length` | `1024` | Prompts are truncated to this many tokens and sent to vLLM as token ids |
+| `--sync_vllm_every` | `5` | LoRA only: every N PPO steps vLLM generates with the policy's current adapter (`0`: rollouts always come from the SFT model) |
+| `--value_head_detach` | on | The value head trains on detached hidden states; pass the flag to switch it off and train the value loss through the shared backbone, which in testing degraded the policy within 40 PPO steps |
+| `--ref_reward_on_cpu` | off | Keep the reference and reward models in each rank's CPU memory (float32) instead of sharding them on the GPUs: ~8.5 min per PPO step for Qwen3-8B |
+| `--entropy_coef` | `0.0` | Entropy bonus; at 0.01 it outweighed the policy loss and flattened the policy |
+| `--lora_dropout` | `0.0` | Dropout biases the rollout log-probs, which are computed with the policy in train mode |
+| `--logging_steps`, `--save_steps` | `1`, `100` | Counted in PPO steps (rollout + PPO epochs) |
+
+Log-probabilities for the ratio and the KL term are computed at the sampling `--temperature`. Tested on 8× H100 with
+Qwen3-8B (SFT from `peft_accelerate.py`, reward model from `reward_model_accelerate.py`): 60 PPO steps run stably
+(~85 s per step), and value loss falls 63%. The held-out reward of the policy matched the SFT model after 60 steps (difference
+−0.01 ± 0.06): the reward model is trained on hh-rlhf dialogues and scores dolphin instruction answers, so a gain
+needs more steps and an in-domain reward model.
 
 ### Manual Step-by-Step Execution
 
@@ -324,15 +345,34 @@ See `rm_dataset_module.py` RewardModelDataset docstring for more converter examp
 
 The framework supports any HuggingFace causal language model. Recommended:
 
-- **Qwen3 Family**: `Qwen/Qwen3-8B`, `Qwen/Qwen3-14B`, `Qwen/Qwen3-70B`
+- **Qwen3 Family**: `Qwen/Qwen3-8B`, `Qwen/Qwen3-14B`, `Qwen/Qwen3-32B`
 
-### Training Example
+### Tested machines and batch defaults
+
+These scripts have been tested on two machines: **8× NVIDIA L40S 48 GB** and **8× NVIDIA H100 80 GB** (p5.48xlarge).
+The defaults are tuned for 8× H100. Both machines use the same effective batch (per-GPU batch × gradient accumulation
+× 8 GPUs) and the same learning rates, so only the split between per-GPU batch and accumulation differs; on 8× L40S pass
+the L40S values on the command line.
+
+| Script | Effective batch | 8× L40S 48 GB: per-GPU batch × accum | 8× H100 80 GB (default): per-GPU batch × accum | H100 s/step, L40S → H100 setting | H100 peak GPU memory |
+|---|---|---|---|---|---|
+| `peft_accelerate.py` (LoRA SFT) | 64 sequences | 2 × 4 | **8 × 1** | 8.0 → 2.8 | 45 GB |
+| `peft_accelerate.py --full_ft` | 64 sequences | 2 × 4 | **8 × 1** | 2.2 → 2.0 | 62 GB |
+| `cpt_accelerate.py` (4,096 tokens) | 64 sequences | 1 × 8 | **2 × 4** | 5.3 → 4.6 | 60 GB |
+| `dpo_accelerate.py` (LoRA) | 64 pairs | 1 × 8 | **4 × 2** | 13.3 → 3.7 | 75 GB (over 300 steps; if a dataset with longer pairs runs out of memory use 2 × 4: 6.3 s/step, 56 GB) |
+| `reward_model_accelerate.py` | 64 pairs | 2 × 4 | **4 × 2** | 3.4 → 2.2 | 53 GB |
+| `ppo_accelerate.py` (LoRA) | prompts per PPO step = per-GPU batch × 8 | 1 | **4** (32 prompts) | 45 s per PPO step (8 prompts) → 75–85 s (32 prompts) | 76 GB training + 7.6 GB vLLM: the GPUs are full; use 2 if vLLM runs out of memory |
+
+Qwen3-8B, FSDP over 8 GPUs, gradient checkpointing, BF16; s/step and peak memory measured on p5.48xlarge over 30-step
+runs (PPO: 4 PPO steps, reference and reward model sharded on the GPUs, prompts truncated to 1,024 tokens; PPO does
+not use gradient accumulation). For full fine-tuning 4 × 2 is marginally faster (1.9 s/step, 58 GB) than the 8 × 1 default the script shares
+with LoRA. Example, 8× L40S:
 
 ```bash
 accelerate launch --config_file peft_accelerate_config.yaml text/peft_accelerate.py \
   --hf_model_id "Qwen/Qwen3-8B" \
-  --per_device_train_batch_size 2 \
-  --gradient_accumulation_steps 8
+  --per_device_train_batch_size 2 --per_device_eval_batch_size 2 \
+  --gradient_accumulation_steps 4
 ```
 
 ## Using Different Datasets
@@ -449,9 +489,9 @@ accelerate launch --config_file peft_accelerate_config.yaml text/peft_accelerate
 | `--lora_dropout` | float | LoRA dropout | `0.1` |
 | `--lora_target_modules` | str | Comma-separated target modules | `q_proj,k_proj,v_proj,o_proj,gate_proj,up_proj,down_proj` |
 | `--max_steps` | int | Maximum training steps | `10000` |
-| `--per_device_train_batch_size` | int | Batch size per device | `2` |
-| `--per_device_eval_batch_size` | int | Eval batch size per device | `2` |
-| `--gradient_accumulation_steps` | int | Gradient accumulation steps | `4` |
+| `--per_device_train_batch_size` | int | Batch size per device (8×L40S: `2`, see [Tested machines](#tested-machines-and-batch-defaults)) | `8` |
+| `--per_device_eval_batch_size` | int | Eval batch size per device (8×L40S: `2`) | `8` |
+| `--gradient_accumulation_steps` | int | Gradient accumulation steps (8×L40S: `4`) | `1` |
 | `--learning_rate` | float | Learning rate | `5e-5` |
 | `--weight_decay` | float | Weight decay | `0.01` |
 | `--warmup_steps` | int | Warmup steps | `100` |

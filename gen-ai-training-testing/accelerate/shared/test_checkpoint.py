@@ -16,6 +16,8 @@ from peft import LoraConfig, get_peft_model
 import evaluate
 from vllm import LLM, SamplingParams
 
+from fsdp_checkpoint import load_fsdp_checkpoint
+
 
 @dataclass
 class Config:
@@ -81,18 +83,37 @@ class Config:
         
         if self.test_path is None:
             datasets_path = Path.home() / "datasets"
-            test_files = list(datasets_path.rglob("test.jsonl"))
-            if test_files:
+            test_files = sorted(datasets_path.rglob("test.jsonl"))
+            if len(test_files) == 1:
                 self.test_path = str(test_files[0])
                 print(f"Found test file: {self.test_path}")
+            elif test_files:
+                # Taking the first match silently evaluated on whichever dataset the filesystem listed first.
+                raise ValueError("More than one test.jsonl under ~/datasets; pass --test_path with the one the "
+                                 "checkpoint was trained on:\n  " + "\n  ".join(map(str, test_files)))
             else:
                 raise ValueError("No test.jsonl file found under ~/datasets folder")
+
+def _str2bool(v):
+    if isinstance(v, bool):
+        return v
+    if v.lower() in ("1", "true", "yes", "y"):
+        return True
+    if v.lower() in ("0", "false", "no", "n"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected a boolean, got {v!r}")
+
 
 def create_parser_from_dataclass(dataclass_type) -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser()
     for f in fields(dataclass_type):
         field_type = f.type
         default_value = f.default if f.default is not MISSING else None
+        if field_type in (bool, "bool"):
+            # `--full_ft` (flag, as in the training scripts) or `--full_ft true/false`. Parsing booleans as str made
+            # `--full_ft False` the non-empty, hence truthy, string "False".
+            parser.add_argument(f'--{f.name}', type=_str2bool, nargs='?', const=True, default=default_value)
+            continue
         parser.add_argument(
             f'--{f.name}',
             type=field_type if field_type in [int, float, str] else str,
@@ -125,13 +146,10 @@ def load_checkpoint_in_memory(config: Config):
     if not fsdp_checkpoint_dir.exists():
         raise FileNotFoundError(f"FSDP checkpoint not found: {fsdp_checkpoint_dir}")
     
-    state_dict = {}
-    dcp.load(state_dict, checkpoint_id=str(fsdp_checkpoint_dir))
-    
     if config.full_ft:
         # For full fine-tuning, load weights directly into base model
         print("Loading full fine-tuning weights...")
-        base_model.load_state_dict(state_dict, strict=False)
+        load_fsdp_checkpoint(base_model, fsdp_checkpoint_dir, lora=False)
         final_model = base_model
     else:
         # For LoRA, need to apply LoRA config, load weights, then merge
@@ -147,7 +165,7 @@ def load_checkpoint_in_memory(config: Config):
         model_with_adapters = get_peft_model(base_model, peft_config)
         
         print("Loading LoRA weights...")
-        model_with_adapters.load_state_dict(state_dict, strict=False)
+        load_fsdp_checkpoint(model_with_adapters, fsdp_checkpoint_dir, lora=True)
         
         print("\n[3/3] Merging LoRA adapters...")
         final_model = model_with_adapters.merge_and_unload()

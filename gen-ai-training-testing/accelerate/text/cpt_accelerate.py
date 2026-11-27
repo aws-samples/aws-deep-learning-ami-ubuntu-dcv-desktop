@@ -1,3 +1,4 @@
+import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
@@ -52,9 +53,12 @@ class CPTConfig:
     
     # Training hyperparameters (CPT-specific defaults)
     num_train_epochs: int = 3
-    per_device_train_batch_size: int = 1
-    per_device_eval_batch_size: int = 1
-    gradient_accumulation_steps: int = 8
+    max_steps: int = -1  # > 0 overrides num_train_epochs (quick validation runs)
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 sequences per step on both).
+    per_device_train_batch_size: int = 2
+    per_device_eval_batch_size: int = 2
+    gradient_accumulation_steps: int = 4
     learning_rate: float = 2e-5  # Lower than SFT
     weight_decay: float = 0.01
     warmup_steps: int = 1000  # More warmup for CPT
@@ -103,7 +107,9 @@ class CPTConfig:
         
         # Create nested HFDatasetConfig if we have args for it
         if hf_config_kwargs:
-            kwargs['hf_dataset_config'] = HFDatasetConfig(**hf_config_kwargs)
+            # start from this script's default hf_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['hf_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['hf_dataset_config'].default_factory(), **hf_config_kwargs)
         
         return cls(**kwargs)
     
@@ -111,6 +117,9 @@ class CPTConfig:
         if self.data_dir is None:
             dataset_name = self.hf_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.hf_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = self.hf_dataset_config.train_split_ratio * 100
             remaining_pct = 100 - train_pct
             val_pct = remaining_pct * (1 - self.hf_dataset_config.val_test_split_ratio)
@@ -214,6 +223,7 @@ def train(config: CPTConfig):
     training_args = TrainingArguments(
         output_dir=config.output_dir,
         num_train_epochs=config.num_train_epochs,
+        max_steps=config.max_steps,
         per_device_train_batch_size=config.per_device_train_batch_size,
         per_device_eval_batch_size=config.per_device_eval_batch_size,
         gradient_accumulation_steps=config.gradient_accumulation_steps,

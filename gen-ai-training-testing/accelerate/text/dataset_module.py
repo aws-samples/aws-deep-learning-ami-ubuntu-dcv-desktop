@@ -146,21 +146,29 @@ def prepare_datasets(config: HFDatasetConfig, dataset_root: str):
     
     print(f"Loading dataset '{config.dataset_name}'...")
     
-    # Load dataset
-    dataset = load_dataset(
-        config.dataset_name,
-        config.dataset_config,
-        num_proc=config.num_proc,
-        **config.load_kwargs
-    )
-    
-    if config.split not in dataset:
-        raise ValueError(
-            f"Split '{config.split}' not found in dataset. "
-            f"Available splits: {list(dataset.keys())}"
+    # Load dataset. A split with slice syntax (e.g. "train[:1%]") is passed to load_dataset, which returns
+    # that slice; looking it up as a key of the DatasetDict rejected it as an unknown split.
+    if "[" in config.split:
+        initial_data = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            split=config.split,
+            num_proc=config.num_proc,
+            **config.load_kwargs
         )
-    
-    initial_data = dataset[config.split]
+    else:
+        dataset = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            num_proc=config.num_proc,
+            **config.load_kwargs
+        )
+        if config.split not in dataset:
+            raise ValueError(
+                f"Split '{config.split}' not found in dataset. "
+                f"Available splits: {list(dataset.keys())}"
+            )
+        initial_data = dataset[config.split]
     
     # Split into train and (val+test)
     train_testval = initial_data.train_test_split(

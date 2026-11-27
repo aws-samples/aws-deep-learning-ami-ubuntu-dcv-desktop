@@ -1,3 +1,4 @@
+import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
@@ -29,7 +30,7 @@ from transformers import (
     DataCollatorForSeq2Seq,
     EarlyStoppingCallback,
 )
-from peft import LoraConfig, get_peft_model, prepare_model_for_kbit_training
+from peft import LoraConfig, get_peft_model
 
 from dataset_module import HFDatasetConfig, SFTDataset, prepare_datasets
 from shared.callbacks import SaveOnBestMetricCallback
@@ -72,9 +73,11 @@ class TrainingConfig:
     
     # Training hyperparameters
     max_steps: int = 10000
-    per_device_train_batch_size: int = 2
-    per_device_eval_batch_size: int = 2
-    gradient_accumulation_steps: int = 4
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 sequences per step on both).
+    per_device_train_batch_size: int = 8
+    per_device_eval_batch_size: int = 8
+    gradient_accumulation_steps: int = 1
     learning_rate: float = 5e-5
     weight_decay: float = 0.01
     warmup_steps: int = 100
@@ -119,7 +122,9 @@ class TrainingConfig:
         
         # Create nested HFDatasetConfig if we have args for it
         if hf_config_kwargs:
-            kwargs['hf_dataset_config'] = HFDatasetConfig(**hf_config_kwargs)
+            # start from this script's default hf_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['hf_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['hf_dataset_config'].default_factory(), **hf_config_kwargs)
         
         # Handle lora_target_modules special case
         if 'lora_target_modules' in kwargs and isinstance(kwargs['lora_target_modules'], str):
@@ -131,6 +136,9 @@ class TrainingConfig:
         if self.data_dir is None:
             dataset_name = self.hf_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.hf_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.hf_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = int(self.hf_dataset_config.train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.hf_dataset_config.val_test_split_ratio))
@@ -218,7 +226,10 @@ def train(config: TrainingConfig):
     # Apply LoRA if enabled
     if not config.full_ft:
         print("Applying LoRA configuration...")
-        model = prepare_model_for_kbit_training(model)
+        # prepare_model_for_kbit_training is for k-bit (4/8-bit) quantized models; on this unquantized bf16 model it
+        # casts every parameter to fp32 (twice the weight memory, several times slower steps). Gradient
+        # checkpointing with frozen embeddings only needs the inputs to require grad:
+        model.enable_input_require_grads()
         
         peft_config = LoraConfig(
             r=config.lora_rank,

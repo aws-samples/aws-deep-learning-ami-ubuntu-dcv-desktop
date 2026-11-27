@@ -1,3 +1,4 @@
+import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
@@ -191,9 +192,11 @@ class RewardModelConfig:
     
     # Training hyperparameters
     max_steps: int = 10000
-    per_device_train_batch_size: int = 2
-    per_device_eval_batch_size: int = 2
-    gradient_accumulation_steps: int = 4
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 pairs per step on both).
+    per_device_train_batch_size: int = 4
+    per_device_eval_batch_size: int = 4
+    gradient_accumulation_steps: int = 2
     learning_rate: float = 5e-5
     weight_decay: float = 0.01
     warmup_steps: int = 100
@@ -233,7 +236,9 @@ class RewardModelConfig:
                   if k in config_fields and not k.startswith("rmdc_") and v is not None}
         
         if rm_config_kwargs:
-            kwargs['rm_dataset_config'] = RMDatasetConfig(**rm_config_kwargs)
+            # start from this script's default rm_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['rm_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['rm_dataset_config'].default_factory(), **rm_config_kwargs)
         
         if 'lora_target_modules' in kwargs and isinstance(kwargs['lora_target_modules'], str):
             kwargs['lora_target_modules'] = [m.strip() for m in kwargs['lora_target_modules'].split(',')]
@@ -250,6 +255,9 @@ class RewardModelConfig:
         if self.data_dir is None:
             dataset_name = self.rm_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.rm_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.rm_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = int(self.rm_dataset_config.train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.rm_dataset_config.val_test_split_ratio))
@@ -275,7 +283,9 @@ def train(config: RewardModelConfig):
     print(f"Model: {config.hf_model_id}")
     print(f"SFT checkpoint: {config.sft_model_path or 'None (training from base)'}")
     print(f"Dataset: {config.rm_dataset_config.dataset_name}")
-    print(f"LoRA enabled: {not config.full_ft}")
+    # The reward model always trains all weights plus the new score head; LoRA is not applied here (full_ft and the
+    # lora_* fields are accepted but unused), so its checkpoint is a full model: convert with --full_ft.
+    print("Training: all weights + score head (LoRA is not applied to the reward model)")
     print(f"Output directory: {config.output_dir}")
     print("=" * 80)
     

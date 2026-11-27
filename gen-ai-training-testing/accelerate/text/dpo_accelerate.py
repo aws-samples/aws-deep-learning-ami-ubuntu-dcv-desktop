@@ -1,3 +1,4 @@
+import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
 
@@ -22,6 +23,26 @@ from peft import LoraConfig, get_peft_model, PeftModel
 
 from rm_dataset_module import RMDatasetConfig, prepare_rm_datasets
 
+
+
+def save_policy(accelerator, policy_model, tokenizer, save_path, config):
+    """Save the policy in a loadable Hugging Face layout.
+
+    ``accelerator.save_model`` on the FSDP-wrapped PEFT model wrote the wrapped state dict under model-style file names
+    with no config.json and no adapter_config.json, which neither AutoModelForCausalLM nor PeftModel can load. Gather
+    the full state dict and let ``save_pretrained`` write either a LoRA adapter (with base_model.txt naming the SFT model
+    it applies to, the convention ``is_peft_checkpoint`` and the other scripts use) or a full model.
+    """
+    save_path = Path(save_path)
+    state_dict = accelerator.get_state_dict(policy_model)
+    if accelerator.is_main_process:
+        save_path.mkdir(parents=True, exist_ok=True)
+        unwrapped = accelerator.unwrap_model(policy_model)
+        unwrapped.save_pretrained(save_path, state_dict=state_dict, safe_serialization=True)
+        tokenizer.save_pretrained(save_path)
+        if not config.full_ft:
+            (save_path / "base_model.txt").write_text(str(config.sft_model_path))
+    accelerator.wait_for_everyone()
 
 def find_latest_converted_checkpoint(checkpoints_dir: str) -> str:
     """Find the latest converted checkpoint (.hf_model or .hf_peft)."""
@@ -273,9 +294,13 @@ class DPOConfig:
     # DPO hyperparameters
     beta: float = 0.1
     max_steps: int = 10000
-    per_device_batch_size: int = 1
-    gradient_accumulation_steps: int = 8
-    learning_rate: float = 5e-7
+    # Batch defaults are tuned for 8x H100 80GB; for 8x L40S 48GB see the table in text/README.md
+    # (per-GPU batch x grad accumulation x 8 GPUs = 64 pairs per step on both).
+    per_device_batch_size: int = 4
+    gradient_accumulation_steps: int = 2
+    # None: 5e-5 with LoRA, 5e-7 with --full_ft. At 5e-7 (and 5e-6) a LoRA policy stayed at chance (eval loss 0.693,
+    # accuracy 0.50 after 200 steps); 5e-7 is a full fine-tuning DPO rate.
+    learning_rate: Optional[float] = None
     weight_decay: float = 0.01
     warmup_steps: int = 100
     max_grad_norm: float = 1.0
@@ -316,7 +341,9 @@ class DPOConfig:
                   if k in config_fields and not k.startswith("rmdc_") and v is not None}
         
         if rm_config_kwargs:
-            kwargs['rm_dataset_config'] = RMDatasetConfig(**rm_config_kwargs)
+            # start from this script's default rm_dataset_config and override only the fields given on the command line;
+            # building it from the given fields alone dropped every other default (dataset name, templates, ...)
+            kwargs['rm_dataset_config'] = dataclasses.replace(cls.__dataclass_fields__['rm_dataset_config'].default_factory(), **rm_config_kwargs)
         
         if 'lora_target_modules' in kwargs and isinstance(kwargs['lora_target_modules'], str):
             kwargs['lora_target_modules'] = [m.strip() for m in kwargs['lora_target_modules'].split(',')]
@@ -324,6 +351,8 @@ class DPOConfig:
         return cls(**kwargs)
     
     def __post_init__(self):
+        if self.learning_rate is None:
+            self.learning_rate = 5e-7 if self.full_ft else 5e-5
         if self.sft_model_path is None:
             checkpoints_dir = str(Path.home() / f"results/{self.hf_model_id}")
             self.sft_model_path = find_latest_converted_checkpoint(checkpoints_dir)
@@ -332,6 +361,9 @@ class DPOConfig:
         if self.data_dir is None:
             dataset_name = self.rm_dataset_config.dataset_name.replace('/', '_')
             dataset_config = self.rm_dataset_config.dataset_config or 'default'
+            # the split (e.g. "train[:1%]") is part of the cache key, or a slice and the full split share a cache
+            split = getattr(self.rm_dataset_config, "split", "train") or "train"
+            dataset_config += "" if split == "train" else "_" + "".join(c if c.isalnum() or c in "%.-" else "_" for c in split)
             train_pct = int(self.rm_dataset_config.train_split_ratio * 100)
             remaining_pct = 100 - train_pct
             val_pct = int(remaining_pct * (1 - self.rm_dataset_config.val_test_split_ratio))
@@ -539,15 +571,12 @@ def train(config: DPOConfig):
             target_modules=config.lora_target_modules,
             bias="none",
             task_type="CAUSAL_LM",
-            init_lora_weights="gaussian",  # Explicitly set Gaussian init
         )
+        # Default LoRA init (B = 0): the policy starts exactly at the reference model, as DPO assumes, and the loss
+        # starts at ln 2. Initialising B randomly (std 0.02) added a random offset about as large as the weights
+        # themselves, so DPO started from a randomly perturbed copy of the SFT model. B still receives gradients at 0.
         policy_model = get_peft_model(policy_model, peft_config)
         policy_model = policy_model.to(torch.bfloat16)
-        
-        for name, param in policy_model.named_parameters():
-            if 'lora_B' in name and param.requires_grad:
-                # Initialize LoRA B with small random values instead of zeros
-                torch.nn.init.normal_(param, mean=0.0, std=0.02)
 
         if accelerator.is_main_process:
             policy_model.print_trainable_parameters()
@@ -631,6 +660,8 @@ def train(config: DPOConfig):
         print("=" * 80)
     
     dataloader_iterator = iter(train_dataloader)
+    # sums over every micro-batch on every rank since the last log line: loss, correct pairs, margin, pairs
+    log_sums = torch.zeros(4, device=accelerator.device)
     
     while global_step < config.max_steps:
         try:
@@ -711,6 +742,9 @@ def train(config: DPOConfig):
             
             # DPO loss: -log(σ(r_θ(x, y_w) - r_θ(x, y_l)))
             loss = -F.logsigmoid(r_theta_chosen - r_theta_rejected).mean()
+            margin = (r_theta_chosen - r_theta_rejected).detach()
+            log_sums += torch.stack([loss.detach().float() * margin.numel(), (margin > 0).sum().float(),
+                                     margin.sum().float(), torch.tensor(float(margin.numel()), device=margin.device)])
             
             # Backward pass
             accelerator.backward(loss)
@@ -725,22 +759,25 @@ def train(config: DPOConfig):
         if accelerator.sync_gradients:
             global_step += 1
             
-            # Logging
+            # Logging: mean over all pairs of the last logging_steps steps on all ranks (the last micro-batch on
+            # rank 0 alone, one pair at batch size 1, gave an accuracy of 0 or 1 and a loss too noisy to read)
+            if global_step % config.logging_steps == 0:
+                totals = accelerator.reduce(log_sums, reduction="sum")
+                log_sums.zero_()
+                n = totals[3].clamp(min=1)
+                avg_loss, avg_acc, avg_margin = (totals[0] / n).item(), (totals[1] / n).item(), (totals[2] / n).item()
             if global_step % config.logging_steps == 0 and accelerator.is_main_process:
-                # Compute accuracy (how often chosen is preferred)
-                with torch.no_grad():
-                    accuracy = ((r_theta_chosen - r_theta_rejected) > 0).float().mean()
-                
                 print(f"Step {global_step}/{config.max_steps} | "
-                      f"Loss: {loss.item():.4f} | "
-                      f"Accuracy: {accuracy.item():.4f} | "
-                      f"Reward Margin: {(r_theta_chosen - r_theta_rejected).mean().item():.4f}")
+                      f"Loss: {avg_loss:.4f} | "
+                      f"Accuracy: {avg_acc:.4f} | "
+                      f"Reward Margin: {avg_margin:.4f} | "
+                      f"Pairs: {int(totals[3].item())}")
                 
                 if config.use_wandb:
                     wandb.log({
-                        "train/loss": loss.item(),
-                        "train/accuracy": accuracy.item(),
-                        "train/reward_margin": (r_theta_chosen - r_theta_rejected).mean().item(),
+                        "train/loss": avg_loss,
+                        "train/accuracy": avg_acc,
+                        "train/reward_margin": avg_margin,
                         "train/reward_chosen": r_theta_chosen.mean().item(),
                         "train/reward_rejected": r_theta_rejected.mean().item(),
                         "global_step": global_step,
@@ -751,6 +788,7 @@ def train(config: DPOConfig):
                 policy_model.eval()
                 eval_losses = []
                 eval_accuracies = []
+                eval_count = 0
                 
                 with torch.no_grad():
                     for eval_batch in eval_dataloader:
@@ -795,14 +833,18 @@ def train(config: DPOConfig):
                         r_theta_chosen = config.beta * (log_pi_theta_chosen - log_pi_ref_chosen)
                         r_theta_rejected = config.beta * (log_pi_theta_rejected - log_pi_ref_rejected)
                         
-                        eval_loss = -F.logsigmoid(r_theta_chosen - r_theta_rejected).mean()
-                        eval_accuracy = ((r_theta_chosen - r_theta_rejected) > 0).float().mean()
-                        
-                        eval_losses.append(eval_loss.item())
-                        eval_accuracies.append(eval_accuracy.item())
+                        eval_margin = r_theta_chosen - r_theta_rejected
+                        eval_losses.append(-F.logsigmoid(eval_margin).sum())
+                        eval_accuracies.append((eval_margin > 0).sum().float())
+                        eval_count += eval_margin.numel()
                 
-                avg_eval_loss = sum(eval_losses) / len(eval_losses)
-                avg_eval_accuracy = sum(eval_accuracies) / len(eval_accuracies)
+                # every rank evaluates its own shard of the eval set: sum over ranks (was rank 0's shard only)
+                eval_totals = accelerator.reduce(torch.stack([torch.stack(eval_losses).sum().float(),
+                                                              torch.stack(eval_accuracies).sum(),
+                                                              torch.tensor(float(eval_count), device=accelerator.device)]),
+                                                 reduction="sum")
+                avg_eval_loss = (eval_totals[0] / eval_totals[2]).item()
+                avg_eval_accuracy = (eval_totals[1] / eval_totals[2]).item()
                 
                 if accelerator.is_main_process:
                     print(f"Eval at step {global_step} | "
@@ -824,12 +866,9 @@ def train(config: DPOConfig):
                     # Save best model
                     accelerator.wait_for_everyone()
                     save_path = Path(config.output_dir) / "best_model"
-                    save_path.mkdir(parents=True, exist_ok=True)
-                    
-                    accelerator.save_model(policy_model, save_path)
+                    save_policy(accelerator, policy_model, tokenizer, save_path, config)
                     
                     if accelerator.is_main_process:
-                        tokenizer.save_pretrained(save_path)
                         print(f"New best model saved (loss: {best_eval_loss:.4f})")
                     
                     accelerator.wait_for_everyone()
@@ -850,13 +889,9 @@ def train(config: DPOConfig):
                 accelerator.wait_for_everyone()
                 
                 save_path = Path(config.output_dir) / f"checkpoint-{global_step}"
-                save_path.mkdir(parents=True, exist_ok=True)
-                
-                # Use accelerator.save_model() instead
-                accelerator.save_model(policy_model, save_path)
+                save_policy(accelerator, policy_model, tokenizer, save_path, config)
                 
                 if accelerator.is_main_process:
-                    tokenizer.save_pretrained(save_path)
                     print(f"Saved checkpoint to {save_path}")
                 
                 accelerator.wait_for_everyone()
@@ -869,13 +904,9 @@ def train(config: DPOConfig):
         print("=" * 80)
 
     final_path = Path(config.output_dir) / "final"
-    final_path.mkdir(parents=True, exist_ok=True)
-
-    # Use accelerator.save_model() which handles FSDP correctly
-    accelerator.save_model(policy_model, final_path)
+    save_policy(accelerator, policy_model, tokenizer, final_path, config)
 
     if accelerator.is_main_process:
-        tokenizer.save_pretrained(final_path)
         print(f"Final model saved to {final_path}")
 
     accelerator.wait_for_everyone()
