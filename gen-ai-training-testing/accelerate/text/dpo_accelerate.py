@@ -1,3 +1,4 @@
+import time
 import dataclasses
 import os
 os.environ["PYTORCH_ALLOC_CONF"] = "expandable_segments:True"
@@ -7,6 +8,10 @@ import json
 import re
 from dataclasses import dataclass, field, fields, MISSING
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the framework dir, for shared/
+from shared import tracking
+
 from typing import List, Optional
 
 import torch
@@ -317,6 +322,11 @@ class DPOConfig:
     eval_steps: int = 100
     save_steps: int = 500
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see shared/tracking.py);
+    # --use_wandb is an alias for --tracking wandb.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
     debug: bool = False
     
     # Early stopping
@@ -454,6 +464,8 @@ def train(config: DPOConfig):
     """Main DPO training function following Algorithm 1."""
     
     set_seed(config.seed)
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
+    config.use_wandb = tracking_mode == "wandb"
     accelerator = Accelerator(
         gradient_accumulation_steps=config.gradient_accumulation_steps,
         log_with="wandb" if config.use_wandb else None,
@@ -462,6 +474,17 @@ def train(config: DPOConfig):
     if config.use_wandb and accelerator.is_main_process:
         import wandb
         wandb.init(project="dpo-training", config=vars(config))
+    mlflow_run = tracking.start_run(
+        tracking_mode, config.mlflow_experiment or "accelerate-dpo",
+        f"{Path(config.hf_model_id).name}-{'full' if config.full_ft else 'lora'}-{time.strftime('%Y%m%d-%H%M%S')}", config,
+        tracking.standard_tags("accelerate", config.hf_model_id, config.rm_dataset_config.dataset_name if hasattr(config, 'rm_dataset_config') else config.hf_dataset_config.dataset_name,
+                               config.per_device_batch_size, config.gradient_accumulation_steps, {"mode": 'full' if config.full_ft else 'lora', "sft_model": config.sft_model_path}),
+        config.output_dir, config.mlflow_app_name or None) if accelerator.is_main_process else tracking.Run()
+
+    def log_metrics(metrics):
+        if config.use_wandb:
+            wandb.log(metrics)
+        mlflow_run.log_metrics({k: v for k, v in metrics.items() if k != "global_step"}, step=metrics.get("global_step"))
     
     if accelerator.is_main_process:
         print("=" * 80)
@@ -773,8 +796,7 @@ def train(config: DPOConfig):
                       f"Reward Margin: {avg_margin:.4f} | "
                       f"Pairs: {int(totals[3].item())}")
                 
-                if config.use_wandb:
-                    wandb.log({
+                log_metrics({
                         "train/loss": avg_loss,
                         "train/accuracy": avg_acc,
                         "train/reward_margin": avg_margin,
@@ -851,8 +873,7 @@ def train(config: DPOConfig):
                           f"Loss: {avg_eval_loss:.4f} | "
                           f"Accuracy: {avg_eval_accuracy:.4f}")
                     
-                    if config.use_wandb:
-                        wandb.log({
+                    log_metrics({
                             "eval/loss": avg_eval_loss,
                             "eval/accuracy": avg_eval_accuracy,
                             "global_step": global_step,
@@ -908,6 +929,8 @@ def train(config: DPOConfig):
 
     if accelerator.is_main_process:
         print(f"Final model saved to {final_path}")
+        mlflow_run.set_tags({"final_model": str(final_path)})
+        mlflow_run.end()
 
     accelerator.wait_for_everyone()
 

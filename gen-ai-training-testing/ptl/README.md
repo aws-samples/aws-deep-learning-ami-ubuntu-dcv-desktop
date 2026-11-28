@@ -47,10 +47,15 @@ docker buildx build -t ptl:latest -f ../containers/Dockerfile.ptl .
 2. Run the container with GPU support:
 ```bash
 docker run --gpus all -it --rm \
+  -e desktop_s3_bucket -e desktop_role_arn \
   -v $(pwd):/app \
   --shm-size=32g \
   ptl:latest
 ```
+
+`-e desktop_s3_bucket -e desktop_role_arn` pass the desktop's S3 bucket and instance role into the container for
+`--tracking sagemaker` (MLflow on a SageMaker managed MLflow App); see
+[Monitoring and Logging](../README.md#monitoring-and-logging) for all `--tracking` options.
 
 ## Quick Start
 

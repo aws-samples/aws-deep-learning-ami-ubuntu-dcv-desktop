@@ -5,6 +5,10 @@ from dataclasses import dataclass, field, fields, MISSING
 from typing import List
 from functools import partial
 from pathlib import Path
+import sys
+import time
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tracking
 
 import torch
 import torch.nn as nn
@@ -96,6 +100,11 @@ class Config:
     
     # wandb logging Configuration
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see tracking.py);
+    # --use_wandb is an alias for --tracking wandb. TensorBoard event files are written in every mode except none.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
     
     # Reproducibility
     seed: int = 42
@@ -414,16 +423,33 @@ def configure_callbacks(config: Config):
 def configure_loggers(config: Config):
     """Configure loggers for training."""
     loggers = []
+    mode = tracking.normalize(config.tracking, config.use_wandb)
+    if mode == "none":
+        return loggers
     
-    # TensorBoard logger - always enabled
+    # TensorBoard logger
     tb_logger = TensorBoardLogger(
         save_dir=f"{config.results_dir}/tb_logs",
         name="peft_hf",
     )
     loggers.append(tb_logger)
     
+    # MLflow: rank 0 creates the run (tags, config params, mlflow_run.json) and Lightning's MLFlowLogger logs to it
+    if tracking.is_mlflow(mode):
+        from lightning.pytorch.loggers import MLFlowLogger
+        run = tracking.start_run(
+            mode, config.mlflow_experiment or "ptl-sft",
+            f"{Path(config.hf_model_id).name}-{'full' if config.full_ft else 'lora'}-{time.strftime('%Y%m%d-%H%M%S')}",
+            config, tracking.standard_tags("ptl", config.hf_model_id, config.hf_dataset_config.dataset_name,
+                                           config.micro_batch_size, config.accumulate_grad_batches,
+                                           {"mode": "full" if config.full_ft else "lora"}),
+            config.results_dir, config.mlflow_app_name or None)
+        if run:
+            loggers.append(MLFlowLogger(experiment_name=config.mlflow_experiment or "ptl-sft",
+                                        tracking_uri=run.uri, run_id=run.run_id, log_model=False))
+    
     # Weights & Biases logger - optional
-    if config.use_wandb:
+    if mode == "wandb":
         try:
             wandb_logger = WandbLogger(
                 project="peft_hf",

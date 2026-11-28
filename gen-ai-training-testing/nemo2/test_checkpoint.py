@@ -26,6 +26,7 @@ import evaluate
 from vllm import LLM, SamplingParams
 
 from device_preflight import detected_gpu_count, select_tensor_parallel_size
+import tracking
 
 
 @dataclass
@@ -199,7 +200,10 @@ def main() -> None:
         config.output_path = os.path.join(
             os.path.dirname(os.path.abspath(config.test_path)), "predictions.jsonl")
 
-    run_testing(config)
+    metrics = run_testing(config)
+    # add the result to the training run that produced this model (if it was tracked with MLflow)
+    tracking.log_eval(config.model_dir, {"eval_bertscore_f1": metrics["bertscore"]},
+                      {"eval_test_path": config.test_path, "eval_samples": config.max_samples})
 
 
 if __name__ == "__main__":

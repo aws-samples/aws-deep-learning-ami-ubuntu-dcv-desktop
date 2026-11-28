@@ -5,6 +5,13 @@ ENV DEBCONF_NONINTERACTIVE_SEEN=true
 
 RUN pip install bert-score==0.3.13
 RUN pip install evaluate==0.4.6
+# Experiment tracking (--tracking sagemaker | mlflow | mlflow-local; see tracking.py). The image's mlflow lives in
+# /opt/venv, the environment `python` runs, but `pip` here installs elsewhere, so use the venv's pip. Its
+# opentelemetry-api (1.43.0) does not match its opentelemetry-sdk (1.45.1), and mlflow's tracing then fails on
+# import ("cannot import name '_clean_attribute_value' from 'opentelemetry.attributes'"), which breaks
+# Megatron-Bridge's MLflow logger as shipped; align the API with the SDK. sagemaker-mlflow signs requests to a
+# SageMaker managed MLflow App with the instance role.
+RUN /opt/venv/bin/python -m pip install --no-cache-dir opentelemetry-api==1.45.1 sagemaker-mlflow==0.6.0
 
 # Keeps Python from generating .pyc files in the container
 ENV PYTHONDONTWRITEBYTECODE=1

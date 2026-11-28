@@ -15,10 +15,15 @@ docker buildx build -t ray_train:latest -f ../containers/Dockerfile.ray_train .
 Run the container with GPU support:
 ```bash
 docker run --gpus all -it --rm \
+  -e desktop_s3_bucket -e desktop_role_arn \
   -v $(pwd):/app \
   --shm-size=32g \
   ray_train:latest
 ```
+
+`-e desktop_s3_bucket -e desktop_role_arn` pass the desktop's S3 bucket and instance role into the container for
+`--tracking sagemaker` (MLflow on a SageMaker managed MLflow App); see
+[Monitoring and Logging](../README.md#monitoring-and-logging) for all `--tracking` options.
 
 The container sets `HOME=/app`, so prepared datasets (`datasets/`), checkpoints (`results/`) and the Hugging Face model
 cache (`.cache/`) are written under this directory on the host (git-ignored). The container runs as root, so these files

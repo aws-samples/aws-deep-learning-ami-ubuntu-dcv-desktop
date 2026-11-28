@@ -38,6 +38,7 @@ from megatron.bridge.training.finetune import finetune
 from megatron.bridge.training.gpt_step import forward_step
 
 from device_preflight import detected_gpu_count, select_tensor_parallel_size, check_capacity
+import tracking
 
 
 @dataclass
@@ -86,6 +87,11 @@ class Config:
     clip_grad: float = -1.0
 
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see tracking.py);
+    # --use_wandb is an alias for --tracking wandb. Uses Megatron-Bridge's own MLflow / W&B logging.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
 
     @property
     def data_parallel_size(self) -> int:
@@ -198,6 +204,46 @@ def list_recipes() -> None:
         print(f"  {name}")
 
 
+def configure_tracking(cfg, config: Config, output_dir: str) -> None:
+    """Point Megatron-Bridge's logger at the chosen tracking backend.
+
+    Megatron-Bridge logs MLflow from the last rank and starts its own run there. That rank creates the run first
+    (tracking.start_run: tags, config params, <output_dir>/mlflow_run.json for the test script) and exports
+    MLFLOW_RUN_ID, which mlflow.start_run() resumes, so Megatron's metrics land in the same run. Checkpoint
+    artifacts are not uploaded (mlflow_log_artifacts=False; a Qwen3-8B checkpoint is tens of GB).
+    """
+    import time
+    mode = tracking.normalize(config.tracking, config.use_wandb)
+    run_name = f"{os.path.basename(config.hf_model_id.rstrip('/'))}-{'full' if config.full_ft else config.peft_scheme}-" \
+               f"{time.strftime('%Y%m%d-%H%M%S')}"
+    if mode == "none":
+        cfg.logger.tensorboard_dir = None
+    elif mode == "wandb":
+        cfg.logger.wandb_project = "nemo2"
+        cfg.logger.wandb_exp_name = run_name
+        cfg.logger.wandb_save_dir = os.path.join(output_dir, "wandb")
+    elif tracking.is_mlflow(mode):
+        experiment = config.mlflow_experiment or "nemo2-sft"
+        world = int(os.environ.get("WORLD_SIZE", "1"))
+        last = int(os.environ.get("RANK", "0")) == world - 1
+        tags = tracking.standard_tags("nemo2", config.hf_model_id, config.dataset_root or "recipe default (SQuAD)",
+                                      config.micro_batch_size, config.accumulate_grad_batches,
+                                      {"mode": "full" if config.full_ft else config.peft_scheme,
+                                       "tensor_parallel_size": config.tensor_parallel_size,
+                                       "data_parallel_size": config.data_parallel_size,
+                                       "global_batch_size": config.global_batch_size})
+        uri = tracking.resolve_uri(mode, config.mlflow_app_name or None)[0]
+        if last:
+            run = tracking.start_run(mode, experiment, run_name, config, tags, output_dir,
+                                     config.mlflow_app_name or None, rank=0)
+            os.environ["MLFLOW_RUN_ID"] = run.run_id
+        cfg.logger.mlflow_experiment = experiment
+        cfg.logger.mlflow_run_name = run_name
+        cfg.logger.mlflow_tracking_uri = uri
+        cfg.logger.mlflow_tags = {k: str(v) for k, v in tags.items()}
+        cfg.logger.mlflow_log_artifacts = False
+
+
 def build_config(config: Config):
     """Build and adjust the Megatron-Bridge ConfigContainer for this run."""
     recipe_name, recipe_fn = resolve_recipe(config.recipe_cls_name, config.full_ft)
@@ -229,6 +275,7 @@ def build_config(config: Config):
     cfg.validation.eval_interval = config.val_check_interval
     cfg.validation.eval_iters = config.limit_val_batches
     cfg.logger.log_interval = config.log_every_n_steps
+    configure_tracking(cfg, config, output_dir)
     if config.clip_grad >= 0:
         cfg.optimizer.clip_grad = config.clip_grad
 

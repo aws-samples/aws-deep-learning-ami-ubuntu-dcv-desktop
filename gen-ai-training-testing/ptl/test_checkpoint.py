@@ -7,6 +7,9 @@ import tempfile
 import gc
 from dataclasses import dataclass, fields, MISSING
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import tracking
 import torch
 from transformers import AutoTokenizer, AutoModelForCausalLM
 from peft import get_peft_model, LoraConfig, TaskType
@@ -336,7 +339,10 @@ def run_testing(config: Config):
         print("\n" + "=" * 80)
         print("EVALUATING PREDICTIONS")
         print("=" * 80)
-        evaluate_predictions(config.output_path)
+        metrics = evaluate_predictions(config.output_path)
+        # add the result to the training run that produced this checkpoint (if it was tracked with MLflow)
+        tracking.log_eval(config.checkpoint_path, {"eval_bertscore_f1": metrics["bertscore"]},
+                          {"eval_test_path": config.test_path, "eval_samples": config.max_samples})
         
         print("\n✓ Complete!")
         

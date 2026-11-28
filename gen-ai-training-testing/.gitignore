@@ -6,3 +6,5 @@
 */.triton/
 */.config/
 */.local/
+# created in the working directory by the NeMo image when running peft_megatron.py
+*/.cometml-runs/

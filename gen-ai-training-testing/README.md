@@ -190,7 +190,41 @@ By default, all frameworks merge LoRA weights into the base model during convers
 
 ## Monitoring and Logging
 
-All frameworks support Tensorboard and Wandb logging backends.
+Every training script takes `--tracking`, the same in all four frameworks:
+
+| `--tracking` | Where runs go |
+|---|---|
+| `tensorboard` (default) | TensorBoard event files in the output directory |
+| `sagemaker` | MLflow on an **Amazon SageMaker managed MLflow App**, falling back to local SQLite if it is not available |
+| `mlflow` | MLflow at `$MLFLOW_TRACKING_URI` (else local SQLite) |
+| `mlflow-local` | MLflow in `sqlite:///$HOME/mlflow/mlflow.db` |
+| `wandb` | Weights & Biases (`--use_wandb` is an alias) |
+| `none` | no tracking |
+
+**SageMaker managed MLflow.** On first use the scripts find or create an MLflow App called `gen-ai-training-mlflow`
+(`--mlflow_app_name` to change it) in the desktop's region, with its artifact store in `s3://<bucket>/mlflow` and the
+desktop's instance role as its execution role. The bucket is `$desktop_s3_bucket`, which the desktop CloudFormation
+template (`deep-learning-ubuntu-desktop.yaml`) sets from its `S3Bucket` parameter; `MLFLOW_S3_URI=s3://…` overrides it.
+Creating the app takes several minutes once, and the app is billed while it exists (`aws sagemaker delete-mlflow-app
+--arn <arn>` removes it). Requests are signed with the instance role through the `sagemaker-mlflow` plugin, so no
+login is needed. If no bucket is set or SageMaker refuses, the run continues with local SQLite and records why in the
+`tracking_fallback` tag.
+
+Pass the desktop variables into the container:
+
+```bash
+docker run --gpus all -it --rm -e desktop_s3_bucket -e desktop_role_arn ... <image>
+```
+
+**What is recorded.** Each MLflow run (experiment `<framework>-<task>`, e.g. `accelerate-sft`; `--mlflow_experiment`
+to change it) carries the script's configuration as params, the training and evaluation metrics, and tags for the
+framework, script, model, dataset, per-GPU batch × gradient accumulation, GPUs, mode (LoRA or full), and the git commit
+and image when passed as `GIT_COMMIT` / `TRAINING_IMAGE`. The run id is written to `<output_dir>/mlflow_run.json`, and
+the checkpoint test scripts add their BERTScore (`eval_bertscore_f1`) to the run that produced the checkpoint.
+Checkpoints are recorded as paths and never uploaded.
+
+**Opening the UI.** `python <framework>/…/tracking.py url` prints a presigned URL for the SageMaker MLflow App (or the
+`mlflow ui` command for local SQLite).
 
 ## Requirements
 

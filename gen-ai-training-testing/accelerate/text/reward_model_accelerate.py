@@ -7,6 +7,10 @@ import re
 import time
 from dataclasses import dataclass, field, fields, MISSING
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the framework dir, for shared/
+from shared import tracking
+
 from typing import List, Optional
 
 import torch
@@ -217,6 +221,12 @@ class RewardModelConfig:
     eval_steps: int = 100
     max_eval_samples: int = 640
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see shared/tracking.py);
+    # --use_wandb is an alias for --tracking wandb. MLflow: --mlflow_experiment (default "<framework>-<task>"),
+    # --mlflow_app_name (SageMaker MLflow App, default gen-ai-training-mlflow).
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
     
     # Other
     seed: int = 42
@@ -273,7 +283,8 @@ def train(config: RewardModelConfig):
     
     set_seed(config.seed)
     
-    if config.use_wandb:
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
+    if tracking_mode == "wandb":
         import wandb
         wandb.init(project="reward-model-training", config=vars(config))
     
@@ -373,6 +384,12 @@ def train(config: RewardModelConfig):
     model.gradient_checkpointing_enable()
     
     # Training arguments
+    report_to, mlflow_run = tracking.hf_report_to(
+        tracking_mode, config.mlflow_experiment or "accelerate-reward-model",
+        f"{Path(config.hf_model_id).name}-{'reward'}-{time.strftime('%Y%m%d-%H%M%S')}", config,
+        tracking.standard_tags("accelerate", config.hf_model_id, config.rm_dataset_config.dataset_name, config.per_device_train_batch_size, config.gradient_accumulation_steps, {"mode": 'reward'}),
+        config.output_dir, config.mlflow_app_name or None)
+
     training_args = TrainingArguments(
         output_dir=config.output_dir,
         max_steps=config.max_steps,
@@ -390,7 +407,7 @@ def train(config: RewardModelConfig):
         bf16=True,
         dataloader_num_workers=config.num_workers,
         remove_unused_columns=False,
-        report_to=["wandb", "tensorboard"] if config.use_wandb else ["tensorboard"],
+        report_to=report_to,
         seed=config.seed,
         eval_strategy="steps",
         metric_for_best_model="eval_loss",

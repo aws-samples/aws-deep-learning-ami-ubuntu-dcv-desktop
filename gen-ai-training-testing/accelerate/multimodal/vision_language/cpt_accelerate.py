@@ -1,3 +1,4 @@
+import time
 """Vision-language model continual pre-training with adapter pattern.
 
 All tokens are training targets (no label masking). Epoch-based training
@@ -12,6 +13,8 @@ os.environ["TORCH_DISTRIBUTED_TIMEOUT"] = "7200"
 import argparse
 import sys
 from pathlib import Path
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))  # the framework dir, for shared/
+from shared import tracking
 from dataclasses import dataclass
 from typing import Optional
 
@@ -80,6 +83,11 @@ class VLMCPTConfig:
     eval_steps: int = 1000
     max_eval_samples: Optional[int] = None
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see shared/tracking.py);
+    # --use_wandb is an alias for --tracking wandb.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
 
     # Other
     seed: int = 42
@@ -112,7 +120,8 @@ def train(config: VLMCPTConfig):
 
     set_seed(config.seed)
 
-    if config.use_wandb:
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
+    if tracking_mode == "wandb":
         import wandb
         wandb.init(project="vlm-cpt", config=vars(config))
 
@@ -220,6 +229,12 @@ def train(config: VLMCPTConfig):
         eval_dataset.samples = eval_dataset.samples[:config.max_eval_samples]
 
     # Training arguments (epoch-based, regular checkpointing)
+    report_to, mlflow_run = tracking.hf_report_to(
+        tracking_mode, config.mlflow_experiment or "accelerate-vlm-cpt",
+        f"{Path(config.model_id).name}-{'cpt'}-{time.strftime('%Y%m%d-%H%M%S')}", config,
+        tracking.standard_tags("accelerate", config.model_id, config.hf_dataset_name or config.data_dir,
+                               config.per_device_train_batch_size, config.gradient_accumulation_steps, {"mode": 'cpt'}),
+        config.output_dir, config.mlflow_app_name or None)
     training_args = TrainingArguments(
         output_dir=config.output_dir,
         num_train_epochs=config.num_train_epochs,
@@ -241,7 +256,7 @@ def train(config: VLMCPTConfig):
         bf16=True,
         dataloader_num_workers=config.num_workers,
         remove_unused_columns=False,
-        report_to=["wandb", "tensorboard"] if config.use_wandb else ["tensorboard"],
+        report_to=report_to,
         seed=config.seed,
         dataloader_drop_last=False,
         ddp_find_unused_parameters=False,
@@ -336,6 +351,7 @@ def main():
     parser.add_argument("--eval_steps", type=int, default=1000)
     parser.add_argument("--max_eval_samples", type=int, default=None)
     parser.add_argument("--use_wandb", action="store_true", default=False)
+    tracking.add_cli_args(parser)
 
     # Other
     parser.add_argument("--seed", type=int, default=42)
@@ -383,6 +399,9 @@ def main():
         eval_steps=args.eval_steps,
         max_eval_samples=args.max_eval_samples,
         use_wandb=args.use_wandb,
+        tracking=args.tracking,
+        mlflow_experiment=args.mlflow_experiment or "",
+        mlflow_app_name=args.mlflow_app_name or "",
         seed=args.seed,
         num_workers=args.num_workers,
     )

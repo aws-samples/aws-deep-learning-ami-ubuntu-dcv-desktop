@@ -1,3 +1,4 @@
+import time
 import dataclasses
 import os
 import argparse
@@ -9,6 +10,10 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
 from device_preflight import detected_gpu_count, check_capacity
 from typing import Dict
 from pathlib import Path
+
+_TRACKING_DIR = str(Path(__file__).resolve().parents[1] / "shared")  # shared/tracking.py
+sys.path.insert(0, _TRACKING_DIR)
+import tracking
 
 import torch
 import ray
@@ -155,6 +160,11 @@ class Config:
     save_total_limit: int = 2
     max_eval_samples: int = 640
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see shared/tracking.py);
+    # --use_wandb is an alias for --tracking wandb.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
     
     # Other settings
     seed: int = 16257
@@ -232,6 +242,9 @@ def train_func(config_dict: Dict):
     
     # Get Ray Train context
     rank = train.get_context().get_world_rank()
+    sys.path.insert(0, _TRACKING_DIR)  # Ray workers do not inherit the driver's sys.path
+    import tracking
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
     world_size = train.get_context().get_world_size()
     local_rank = train.get_context().get_local_rank()
     
@@ -324,7 +337,12 @@ def train_func(config_dict: Dict):
     }
     
     # Training arguments with native FSDP
-    report_to = ["tensorboard", "wandb"] if config.use_wandb else ["tensorboard"]
+    report_to, mlflow_run = tracking.hf_report_to(
+        tracking_mode, config.mlflow_experiment or "ray-sft",
+        f"{Path(config.hf_model_id).name}-{'full' if config.full_ft else 'lora'}-{time.strftime('%Y%m%d-%H%M%S')}", config,
+        tracking.standard_tags("ray_train", config.hf_model_id, config.hf_dataset_config.dataset_name,
+                               config.per_device_train_batch_size, config.gradient_accumulation_steps, {"mode": 'full' if config.full_ft else 'lora'}),
+        config.results_dir, config.mlflow_app_name or None, rank=rank)
     
     training_args = TrainingArguments(
         output_dir=config.results_dir,
@@ -514,6 +532,11 @@ def main():
         placement_strategy="SPREAD",
     )
     
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
+    if tracking.is_mlflow(tracking_mode):
+        # find or create the MLflow App on the driver, before the GPU workers start
+        tracking.resolve_uri(tracking_mode, config.mlflow_app_name or None)
+
     trainer = TorchTrainer(
         train_loop_per_worker=train_func,
         train_loop_config=config.to_dict(),

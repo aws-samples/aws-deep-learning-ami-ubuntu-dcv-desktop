@@ -63,12 +63,17 @@ docker buildx build -t nemo2:latest -f ../containers/Dockerfile.nemo2 .
 2. Run the container with GPU support:
 ```bash
 docker run --gpus all -it --rm \
+  -e desktop_s3_bucket -e desktop_role_arn \
   -v $(pwd):/app \
   -v $HOME/snapshots:/snapshots:ro \
   --ipc=host --ulimit memlock=-1 --ulimit stack=67108864 \
   --shm-size=32g \
   nemo2:latest
 ```
+
+`-e desktop_s3_bucket -e desktop_role_arn` pass the desktop's S3 bucket and instance role into the container for
+`--tracking sagemaker` (MLflow on a SageMaker managed MLflow App); see
+[Monitoring and Logging](../README.md#monitoring-and-logging) for all `--tracking` options.
 
 The model directory is mounted because Megatron-Bridge loads the base weights from a
 **local** path (see Quick Start). The `--ipc=host` and `--ulimit` flags are what NVIDIA

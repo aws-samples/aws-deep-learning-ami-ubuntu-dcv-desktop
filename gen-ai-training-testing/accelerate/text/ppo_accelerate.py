@@ -14,6 +14,10 @@ import tempfile
 import gc
 from dataclasses import dataclass, field, fields, MISSING
 from pathlib import Path
+import sys
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # the framework dir, for shared/
+from shared import tracking
+
 from typing import List, Optional
 
 import torch
@@ -454,6 +458,11 @@ class PPOConfig:
     logging_steps: int = 1                 # in PPO steps (rollout + epochs), ~75 s each on 8x H100
     save_steps: int = 100                  # in PPO steps
     use_wandb: bool = False
+    # Experiment tracking: tensorboard | sagemaker | mlflow | mlflow-local | wandb | none (see shared/tracking.py);
+    # --use_wandb is an alias for --tracking wandb.
+    tracking: str = "tensorboard"
+    mlflow_experiment: str = ""
+    mlflow_app_name: str = ""
     
     # Other
     seed: int = 42
@@ -574,6 +583,8 @@ def train(config: PPOConfig):
     """Main PPO training function following the complete RLHF algorithm with DENSE rewards."""
     
     set_seed(config.seed)
+    tracking_mode = tracking.normalize(config.tracking, config.use_wandb)
+    config.use_wandb = tracking_mode == "wandb"
     accelerator = Accelerator(
         gradient_accumulation_steps=config.gradient_accumulation_steps,
         log_with="wandb" if config.use_wandb else None,
@@ -582,6 +593,17 @@ def train(config: PPOConfig):
     if config.use_wandb and accelerator.is_main_process:
         import wandb
         wandb.init(project="ppo-training-dense", config=vars(config))
+    mlflow_run = tracking.start_run(
+        tracking_mode, config.mlflow_experiment or "accelerate-ppo",
+        f"{Path(config.hf_model_id).name}-{'full' if config.full_ft else 'lora'}-{time.strftime('%Y%m%d-%H%M%S')}", config,
+        tracking.standard_tags("accelerate", config.hf_model_id, config.rm_dataset_config.dataset_name if hasattr(config, 'rm_dataset_config') else config.hf_dataset_config.dataset_name,
+                               config.per_device_batch_size, config.gradient_accumulation_steps, {"mode": 'full' if config.full_ft else 'lora', "sft_model": config.sft_model_path}),
+        config.output_dir, config.mlflow_app_name or None) if accelerator.is_main_process else tracking.Run()
+
+    def log_metrics(metrics):
+        if config.use_wandb:
+            wandb.log(metrics)
+        mlflow_run.log_metrics({k: v for k, v in metrics.items() if k != "global_step"}, step=metrics.get("global_step"))
     
     if accelerator.is_main_process:
         print("=" * 80)
@@ -1172,8 +1194,7 @@ def train(config: PPOConfig):
                   f"Ratio: {avg_ratio.item():.4f} | "
                   f"Seq len: {generated.size(1)}")
             
-            if config.use_wandb:
-                wandb.log({
+            log_metrics({
                     "reward_score": reward_score_all,
                     "avg_dense_reward": avg_reward.item(),
                     "avg_kl_divergence": avg_kl.item(),
@@ -1229,6 +1250,8 @@ def train(config: PPOConfig):
         final_path = Path(config.output_dir) / "final"
         save_ppo_policy(accelerator, policy_with_value, state_dict, tokenizer, final_path, config)
         print(f"Final model saved to {final_path}")
+        mlflow_run.set_tags({"final_model": str(final_path)})
+        mlflow_run.end()
     del state_dict
     
     accelerator.wait_for_everyone()
