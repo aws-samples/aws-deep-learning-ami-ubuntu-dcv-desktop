@@ -327,11 +327,18 @@ def train(config: VLMTrainingConfig):
     final_dir = f"{config.output_dir}/final"
     print(f"\nSaving final model to {final_dir}")
     
-    # Under FSDP with SHARDED_STATE_DICT, save_model wrote no model files (final/ held only the processor).
-    # Gather a full state dict for the final save: a LoRA adapter or a full model that from_pretrained loads.
+    # Under FSDP with SHARDED_STATE_DICT, save_model wrote no model files (final/ held only the processor), and a
+    # FULL_STATE_DICT save_model wrote the fp32 master weights (32 GB for Qwen3-VL-8B). Gather the full state dict
+    # and save it in bf16: a LoRA adapter or a full model that from_pretrained loads.
     if getattr(trainer, "is_fsdp_enabled", False):
         trainer.accelerator.state.fsdp_plugin.set_state_dict_type("FULL_STATE_DICT")
-    trainer.save_model(final_dir)
+    state_dict = trainer.accelerator.get_state_dict(trainer.model)
+    if trainer.accelerator.is_main_process:
+        state_dict = {k: v.to(torch.bfloat16) if v.is_floating_point() else v for k, v in state_dict.items()}
+        trainer.accelerator.unwrap_model(trainer.model).save_pretrained(
+            final_dir, state_dict=state_dict, safe_serialization=True)
+    del state_dict
+    trainer.accelerator.wait_for_everyone()
     processor.save_pretrained(final_dir)
     
     print(f"\n✓ Model saved to {final_dir}")

@@ -220,6 +220,24 @@ class HFCausalLMModule(pl.LightningModule):
             self.model.print_trainable_parameters()
             print("=========================\n")
     
+
+    def on_save_checkpoint(self, checkpoint):
+        """With LoRA, keep only the adapter weights in the checkpoint.
+
+        The FSDP full state dict holds the frozen base model too (32 GB in fp32 for Qwen3-8B), written on every
+        improved validation; that took about two thirds of a 500-step run's wall time on EFS. The base weights come
+        from --hf_model_id when converting or testing, and this script does not resume from checkpoints.
+        """
+        if "state_dict" not in checkpoint:
+            return
+        state_dict = checkpoint["state_dict"]
+        if self.enable_lora:
+            state_dict = {k: v for k, v in state_dict.items() if "lora_" in k}
+        # FSDP gathers the fp32 master weights; the model is trained and converted in bf16, so store bf16
+        # (a full fine-tune checkpoint of Qwen3-8B: 32.8 GB fp32 -> ~16 GB)
+        checkpoint["state_dict"] = {k: v.to(torch.bfloat16) if torch.is_tensor(v) and v.is_floating_point() else v
+                                    for k, v in state_dict.items()}
+
     def configure_model(self):
         """Called after FSDP wrapping to apply activation checkpointing."""
         if not self.enable_activation_checkpointing:
@@ -385,7 +403,8 @@ def configure_callbacks(config: Config):
         save_top_k=1,
         dirpath=os.path.join(config.results_dir, "checkpoints"),
         filename=chkpt_filename,
-        save_weights_only=False,
+        # weights only: no optimizer state (65 GB for a full fine-tune of Qwen3-8B); this script does not resume
+        save_weights_only=True,
     )
 
     callbacks = [early_stopping_callback, checkpoint_callback]
