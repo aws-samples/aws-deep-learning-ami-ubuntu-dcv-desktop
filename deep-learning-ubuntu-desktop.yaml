@@ -1033,6 +1033,10 @@ Resources:
             - !Ref DesktopVpcSubnetId
             - |+
 
+            - DESKTOP_S3_BUCKET=
+            - !Ref S3Bucket
+            - |+
+
             - DESKTOP_SG_ID=
             - !If
               - CreateNewSecurityGroup
@@ -1122,6 +1126,7 @@ Resources:
               echo "export desktop_role_arn=${DESKTOP_ROLE_ARN}" >> /home/ubuntu/.bashrc
               echo "export desktop_sg_id=${DESKTOP_SG_ID}" >> /home/ubuntu/.bashrc
               echo "export desktop_subnet_id=${DESKTOP_SUBNET_ID}" >> /home/ubuntu/.bashrc
+              echo "export desktop_s3_bucket=${DESKTOP_S3_BUCKET}" >> /home/ubuntu/.bashrc
               echo "export efs_fs_id=${EFS_FS_ID}" >> /home/ubuntu/.bashrc
 
               if [[ "$FSX_ENABLED"  == "true" ]]
