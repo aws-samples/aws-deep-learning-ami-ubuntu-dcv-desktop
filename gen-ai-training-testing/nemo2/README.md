@@ -248,9 +248,13 @@ data-parallel rank, so the global batch is `micro_batch_size × accumulate_grad_
 | Setting | Default | Tested on 8× H100 (Qwen3-8B, recipe LoRA r=8, 50k dolphin samples, 300 steps) |
 |---|---|---|
 | `--micro_batch_size` × `--accumulate_grad_batches` | **2 × 4** (global batch 64) | 1.2 s/step, ~58 GB per GPU; val loss 0.924 → 0.896; BERTScore 0.905 (base 0.834) |
+| Full fine-tune (`--full_ft`) | pass `--tensor_parallel_size 2 --micro_batch_size 1 --accumulate_grad_batches 16` (global batch 64) | ~3.3 s/step; 300 steps, val loss 0.901 → 0.873; BERTScore 0.907 |
+
 
 The former default 8 × 8 meant a global batch of 512 and ran out of memory on the first step; 4 × 2 also runs out of
-memory, 1 × 8 runs at 1.8 s/step (39 GB).
+memory, 1 × 8 runs at 1.8 s/step (39 GB). A full fine-tune at TP=1 runs out of memory even at micro-batch 1 (weights,
+gradients and optimizer state of the whole 8B model on every GPU); TP=2 halves them. Export a full fine-tune with
+`convert_checkpoint_to_hf.py --full_ft` (Megatron-Bridge `AutoBridge.export_ckpt`).
 
 All configurations below assume **8 GPUs per node**.
 

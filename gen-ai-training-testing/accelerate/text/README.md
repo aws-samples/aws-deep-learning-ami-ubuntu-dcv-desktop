@@ -243,10 +243,11 @@ bash text/run_ppo_pipeline.sh --max_steps 5000 --learning_rate 1e-4
 | `--logging_steps`, `--save_steps` | `1`, `100` | Counted in PPO steps (rollout + PPO epochs) |
 
 Log-probabilities for the ratio and the KL term are computed at the sampling `--temperature`. Tested on 8× H100 with
-Qwen3-8B (SFT from `peft_accelerate.py`, reward model from `reward_model_accelerate.py`): 60 PPO steps run stably
-(~85 s per step), and value loss falls 63%. The held-out reward of the policy matched the SFT model after 60 steps (difference
-−0.01 ± 0.06): the reward model is trained on hh-rlhf dialogues and scores dolphin instruction answers, so a gain
-needs more steps and an in-domain reward model.
+Qwen3-8B (SFT from `peft_accelerate.py`, reward model from `reward_model_accelerate.py` on hh-rlhf): with prompts from
+the reward model's domain (hh-rlhf dialogues up to the final `Assistant:`, passed with `--data_dir`), 150 PPO steps
+(~100 s per step) raised the held-out reward of 256 test prompts from −1.83 (SFT) to −1.23 (+0.60 ± 0.08; PPO better
+on 72%, same answer length). With dolphin instruction prompts, which the hh-rlhf reward model was not trained on, 60
+steps gave no gain. Use a reward model trained on the kind of prompts PPO samples.
 
 ### Manual Step-by-Step Execution
 
@@ -366,7 +367,8 @@ the L40S values on the command line.
 Qwen3-8B, FSDP over 8 GPUs, gradient checkpointing, BF16; s/step and peak memory measured on p5.48xlarge over 30-step
 runs (PPO: 4 PPO steps, reference and reward model sharded on the GPUs, prompts truncated to 1,024 tokens; PPO does
 not use gradient accumulation). For full fine-tuning 4 × 2 is marginally faster (1.9 s/step, 58 GB) than the 8 × 1 default the script shares
-with LoRA. Example, 8× L40S:
+with LoRA. SFT targets end with the tokenizer's EOS token: without it the fine-tuned model never learned to stop
+(LoRA SFT, 500 steps on dolphin: BERTScore 0.852 without EOS, 0.911 with it; base model 0.835). Example, 8× L40S:
 
 ```bash
 accelerate launch --config_file peft_accelerate_config.yaml text/peft_accelerate.py \

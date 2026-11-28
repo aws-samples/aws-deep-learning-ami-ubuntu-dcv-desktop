@@ -443,11 +443,21 @@ ADAPTER_REGISTRY = {
 
 After training, convert Ray Train FSDP checkpoints to HuggingFace format and test them using the shared utilities:
 
-> **Note (tested on H100):** `shared/convert_checkpoint_to_hf.py` and `shared/test_checkpoint.py` are text-only
-> (`AutoModelForCausalLM`, Ray's text checkpoint layout); the VLM scripts write FSDP `SHARDED_STATE_DICT`
-> checkpoints (`checkpoint/pytorch_model_fsdp_0`). A VLM LoRA checkpoint can be loaded by building the PEFT model
-> (`AutoModelForImageTextToText` + the same `LoraConfig`) and filling it with
-> `accelerate/shared/fsdp_checkpoint.py:load_fsdp_checkpoint(model, ".../pytorch_model_fsdp_0", lora=True)`.
+> **VLM checkpoints:** the VLM scripts write FSDP `SHARDED_STATE_DICT` checkpoints
+> (`checkpoint_*/checkpoint/pytorch_model_fsdp_0`), which `shared/convert_checkpoint_to_hf.py` (text models) cannot
+> read. Convert them with `multimodal/vision_language/convert_checkpoint_to_hf.py`, which rebuilds the training model
+> and loads the shards strictly (any mismatch raises):
+>
+> ```bash
+> # LoRA SFT -> PEFT adapter (add --merge for a merged model)
+> python multimodal/vision_language/convert_checkpoint_to_hf.py \
+>   --checkpoints_dir results/Qwen-Qwen3-VL-8B-Instruct-vlm-sft
+> # CPT / full fine-tune -> full model (bf16)
+> python multimodal/vision_language/convert_checkpoint_to_hf.py --full_ft \
+>   --checkpoints_dir results/Qwen-Qwen3-VL-8B-Instruct-vlm-cpt
+> ```
+>
+> The commands below are for text models.
 
 ### Convert Checkpoint
 

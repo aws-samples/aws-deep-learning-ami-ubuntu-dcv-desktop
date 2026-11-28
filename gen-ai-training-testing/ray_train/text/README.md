@@ -159,9 +159,11 @@ sequences) and the same learning rates. On 8× L40S pass the L40S values.
 
 | Script | 8× L40S 48 GB | 8× H100 80 GB (default) | Tested on H100 (Qwen3-8B, Ray Train 2.60.1) |
 |---|---|---|---|
-| `ray_train_sft.py` (LoRA) | 2 × 4 | **8 × 1** | 500 steps, 2.3 s/step, ~46 GB; eval loss 0.898 → 0.881; BERTScore 0.851 (base 0.835) |
-| `ray_train_sft.py --full_ft` | 2 × 4 | **8 × 1** | 300 steps, eval loss 0.972 → 0.919; BERTScore 0.848 |
+| `ray_train_sft.py` (LoRA) | 2 × 4 | **8 × 1** | 500 steps, 2.3 s/step, ~46 GB; eval loss 0.897 → 0.880; BERTScore 0.912 (base 0.835) |
+| `ray_train_sft.py --full_ft` | 2 × 4 | **8 × 1** | 300 steps, eval loss 0.972 → 0.919; BERTScore 0.848 (before the EOS fix, see below) |
 | `cpt_ray_train.py` (4,096 tokens) | 1 × 8 | **2 × 4** | 300 steps on 1% of Wikipedia, 4.7 s/step; eval loss 1.917 → 1.889 |
+
+SFT targets end with the tokenizer's EOS token; without it the model never learned to stop (LoRA BERTScore 0.851).
 
 Checkpoints are reported to Ray from rank 0 only (`RankZeroCheckpointReportCallback`): Ray's
 `RayTrainReportCallback` copied each checkpoint on every worker, which for a full fine-tune on shared storage was
