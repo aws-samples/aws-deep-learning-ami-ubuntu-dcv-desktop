@@ -164,6 +164,7 @@ The desktop provides four frameworks for fine-tuning LLMs with PEFT (LoRA) or fu
 * LoRA and full fine-tuning support
 * Automatic checkpoint conversion to HuggingFace format
 * Comprehensive testing and evaluation scripts
+* Experiment tracking with `--tracking`: MLflow on an [Amazon SageMaker managed MLflow](https://docs.aws.amazon.com/sagemaker/latest/dg/mlflow.html) App (created on first use, artifacts in the desktop's S3 bucket), local MLflow (SQLite), TensorBoard or Weights & Biases; see [Monitoring and Logging](./gen-ai-training-testing/README.md#monitoring-and-logging)
 * Docker containers for reproducibility
 
 ### Amazon SageMaker AI
@@ -271,6 +272,10 @@ aws s3 ls your-bucket-name
 ```
 No output means the bucket is empty (normal). An error indicates access issues.
 
+The bucket name is also exported as `desktop_s3_bucket` in `~/.bashrc` (next to `desktop_role_arn`, `desktop_sg_id`
+and `desktop_subnet_id`), so tools on the desktop can find it; the training scripts' `--tracking sagemaker` stores
+MLflow artifacts under `s3://$desktop_s3_bucket/mlflow`.
+
 **Storage Options:**
 * **[Amazon EBS](https://aws.amazon.com/ebs/):** Root volume (deleted when instance terminates)
 * **[Amazon EFS](https://aws.amazon.com/efs/):** Mounted at `/home/ubuntu/efs` by default (persists after termination)
@@ -299,7 +304,7 @@ No output means the bucket is empty (normal). An error indicates access issues.
 | FSxForLustre | *Optional*. Enable FSx for Lustre file-system (disabled by default). When enabled, automatically imports data from `s3://S3bucket/S3Import`. See S3Bucket and S3Import parameters. |
 | FSxMountPath | FSx file-system mount path (default is `/home/ubuntu/fsx`). |
 | KeyName | **Required**. EC2 key pair name for SSH access. You must have the private key. |
-| S3Bucket | **Required**. S3 bucket name for data storage. May be empty at stack creation. |
+| S3Bucket | **Required**. S3 bucket name for data storage. May be empty at stack creation. Exported on the desktop as `desktop_s3_bucket`; also the artifact store for SageMaker managed MLflow (`--tracking sagemaker` in the training scripts). |
 | S3Import | *Optional*. S3 import prefix for FSx file-system. See FSxForLustre parameter. |
 | UbuntuAMIOverride | *Optional* advanced parameter to override the AMI. Leave blank to use default AMIs. See AWSUbuntuAMIType. |
 
