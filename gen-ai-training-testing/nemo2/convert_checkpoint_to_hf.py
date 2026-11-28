@@ -62,6 +62,10 @@ class ExportConfig:
     # Export the adapter on its own instead of merging it into the base weights.
     no_merge: bool = False
 
+    # The checkpoint is a full fine-tune (peft_megatron.py --full_ft): export all weights with
+    # AutoBridge.export_ckpt instead of the LoRA exporters.
+    full_ft: bool = False
+
     # Merge on CPU. Slower, but needs no GPU and avoids parallelism bookkeeping.
     cpu: bool = False
 
@@ -222,7 +226,26 @@ def main() -> None:
             f"written by training; got '{config.megatron_checkpoint}'."
         )
 
-    export_to_hf(config)
+    if config.full_ft:
+        export_full_to_hf(config)
+    else:
+        export_to_hf(config)
+
+
+def export_full_to_hf(config: ExportConfig) -> str:
+    """Full fine-tune: Megatron distributed checkpoint -> Hugging Face model (CPU, Megatron-Bridge's exporter)."""
+    from megatron.bridge import AutoBridge
+    checkpoint = find_latest_checkpoint(config.megatron_checkpoint)
+    out = config.resolved_output_dir
+    print(f"Exporting full fine-tune {checkpoint} -> {out}")
+    bridge = AutoBridge.from_hf_pretrained(config.base_model, trust_remote_code=config.trust_remote_code)
+    bridge.export_ckpt(checkpoint, out)
+    from transformers import AutoTokenizer
+    AutoTokenizer.from_pretrained(config.base_model).save_pretrained(out)
+    print("=" * 80)
+    print(f"Export complete: {out}")
+    print("=" * 80)
+    return out
 
 
 if __name__ == "__main__":
