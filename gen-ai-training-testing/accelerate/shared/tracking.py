@@ -14,7 +14,7 @@
   none         no tracking.
 
 Every MLflow run gets standard tags (framework, script, model, dataset, per-GPU batch x accumulation, GPU, git commit
-and image when passed as GIT_COMMIT / TRAINING_IMAGE) and the script's config as params. The run id is written to
+and image when passed as GIT_COMMIT / TRAINING_IMAGE, and any TRACKING_TAGS="k=v,k=v") and the script's config as params. The run id is written to
 <output_dir>/mlflow_run.json so the checkpoint test scripts can add their evaluation (e.g. BERTScore) to the same run.
 Checkpoints are recorded as paths, not uploaded.
 
@@ -198,6 +198,11 @@ def standard_tags(framework: str, model: str = None, dataset: str = None, per_de
     except Exception:
         pass
     tags.update({k: str(v) for k, v in (extra or {}).items() if v is not None})
+    # TRACKING_TAGS="k=v,k=v": set by sagemaker/pipeline.py (pipeline, pipeline run, SageMaker training job)
+    for item in os.environ.get("TRACKING_TAGS", "").split(","):
+        if "=" in item:
+            k, v = item.split("=", 1)
+            tags[k.strip()] = v.strip()
     return tags
 
 
