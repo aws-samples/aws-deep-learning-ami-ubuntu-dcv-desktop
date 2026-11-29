@@ -55,6 +55,23 @@ accelerate launch --config_file cpt_accelerate_config.yaml multimodal/vision_lan
   --hf_dataset_name "lmms-lab/LLaVA-NeXT-Data"
 ```
 
+### Test a Fine-Tuned Model
+
+`test_checkpoint.py` answers the first question about each held-out image with vLLM and scores the answers against the
+references with BERTScore. It tests `<output_dir>/final`: a LoRA adapter is merged into the base model once (kept as
+`final.merged`), a full model is used as is. `--base_only` tests the base model for comparison. Predictions go to
+`predictions.jsonl` next to the model. If training ran with MLflow (`--tracking`), the score is added to that run as
+`eval_bertscore_f1`.
+
+```bash
+python multimodal/vision_language/test_checkpoint.py \
+  --output_dir results/Qwen/Qwen3-VL-8B-Instruct \
+  --test_path "datasets/lmms-lab_LLaVA-NeXT-Data/default_n40000/train=90%-val=5%-test=5%/test.jsonl"
+```
+
+On 8× H100 with 256 test samples from LLaVA-NeXT-Data (40k-sample subset): base Qwen3-VL-8B-Instruct 0.902, full
+fine-tune for 300 steps 0.966.
+
 ### Test Adapters
 
 ```bash
@@ -79,7 +96,9 @@ accelerate launch --config_file peft_accelerate_config.yaml multimodal/vision_la
   --hf_dataset_name "lmms-lab/LLaVA-NeXT-Data"
 ```
 
-Images are automatically saved to disk during dataset preparation.
+Images are automatically saved to disk during dataset preparation. With `--hf_max_samples N` only the first N samples
+of the split are streamed from the Hub: the same samples as taking the first N of the full split, without downloading
+all of it (LLaVA-NeXT-Data: 86 GiB in 250 files; a 40,000-sample subset is about 2 GiB).
 
 ### Advanced Options
 

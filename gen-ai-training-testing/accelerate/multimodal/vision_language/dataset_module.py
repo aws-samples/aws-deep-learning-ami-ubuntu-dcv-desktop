@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Optional, Callable, Dict, Any, List
 from urllib.parse import urlparse
 
-from datasets import load_dataset, DatasetDict
+from datasets import Dataset, load_dataset, DatasetDict
 from PIL import Image
 import requests
 from io import BytesIO
@@ -84,6 +84,23 @@ def prepare_vlm_datasets(config: VLMDatasetConfig, dataset_root: str):
             trust_remote_code=True,
             **config.load_kwargs
         )
+    elif config.max_samples is not None:
+        # Stream only the first max_samples rows of the split: the rows, in the order, that loading the whole split
+        # and selecting range(max_samples) gives, without downloading every file of a large dataset first
+        # (lmms-lab/LLaVA-NeXT-Data: 250 parquet files, 86 GiB, for a 40k-sample subset of about 2 GiB).
+        print(f"Streaming the first {config.max_samples} samples of split '{config.split}'")
+        stream = load_dataset(
+            config.dataset_name,
+            config.dataset_config,
+            split=config.split,
+            streaming=True,
+            trust_remote_code=True,
+            **config.load_kwargs
+        )
+
+        def first_rows():
+            yield from stream.take(config.max_samples)
+        initial_data = Dataset.from_generator(first_rows, features=stream.features)
     else:
         dataset = load_dataset(
             config.dataset_name,
