@@ -1,0 +1,5 @@
+# pipeline.py on the desktop (not in the training images); the example it is adapted from uses SageMaker Python SDK v2
+sagemaker==2.257.7
+huggingface_hub
+pyyaml
+jinja2

@@ -19,6 +19,7 @@ This directory provides four frameworks for fine-tuning LLMs with Parameter-Effi
 * Automatic checkpoint conversion to HuggingFace format
 * Comprehensive testing and evaluation scripts
 * Docker containerization for reproducibility
+* Optional runs on Amazon SageMaker: each flow as a [SageMaker Pipeline](./sagemaker/) of training jobs, with the same code and commands
 
 **Supported Hardware:**
 * NVIDIA GPUs (A100, H100, etc.). None of the four frameworks supports AWS Trainium/Inferentia.
@@ -225,6 +226,22 @@ Checkpoints are recorded as paths and never uploaded.
 
 **Opening the UI.** `python <framework>/…/tracking.py url` prints a presigned URL for the SageMaker MLflow App (or the
 `mlflow ui` command for local SQLite).
+
+## Running on Amazon SageMaker
+
+[sagemaker/](./sagemaker/) runs these training flows as Amazon SageMaker Pipelines from the desktop. Each step
+(fine-tune, convert, test, ...) is a SageMaker training job running the framework's code and container, with the same
+commands and arguments as locally:
+
+```bash
+cd sagemaker
+python pipeline.py run examples/accelerate/qwen3-8b-sft/pipeline.yaml     # build/push the image, start the pipeline
+python pipeline.py logs --follow
+```
+
+Steps share data and checkpoints through FSx for Lustre if the desktop mounts it, else through S3 (the desktop's
+bucket). Metrics go to the SageMaker managed MLflow App. `--local` runs the same step scripts with docker on the
+desktop. See [sagemaker/README.md](./sagemaker/README.md).
 
 ## Requirements
 

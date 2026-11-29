@@ -1,0 +1,19 @@
+# LoRA SFT of Qwen3-VL-8B-Instruct on 40k LLaVA-NeXT samples with Accelerate + FSDP, then test it: vLLM answers to the
+# first question about each held-out image, scored with BERTScore. Same commands as accelerate/multimodal/vision_language.
+# The fine-tune step saves a bf16 model (final/: LoRA adapter); the test step merges it into final.merged.
+#   python pipeline.py run examples/accelerate/qwen3-vl-8b-sft/pipeline.yaml
+huggingface:
+  models:
+    - model: Qwen/Qwen3-VL-8B-Instruct
+      revision: 0c351dd01ed87e9c1b53cbc748cba10e6187ff3b
+pipeline:
+  name: accelerate-qwen3-vl-8b-sft
+  version: v1
+  framework: accelerate
+  steps:
+    - name: finetune
+      description: LoRA SFT of a vision-language model with Accelerate and FSDP (multimodal/vision_language/peft_accelerate.py)
+      config: finetune.yaml
+    - name: test
+      description: Answer held-out image questions with vLLM and score with BERTScore (multimodal/vision_language/test_checkpoint.py)
+      config: test.yaml

@@ -1,0 +1,13 @@
+resources:
+  instance_count: 1
+  instance_type: ml.g6e.48xlarge
+  volume_size: 500
+train:
+  command:
+    - python
+  args:
+    - shared/convert_checkpoint_to_hf.py
+    - --base_model=Qwen/Qwen3-8B
+    - --checkpoints_dir=$WORK_DIR/results
+post_script:
+  - 'ls $WORK_DIR/results/checkpoint-*.hf_model/*.safetensors >/dev/null 2>&1 || { echo "ERROR: no converted model in $WORK_DIR/results"; exit 1; }'

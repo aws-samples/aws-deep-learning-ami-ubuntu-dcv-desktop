@@ -1,0 +1,22 @@
+# SageMaker layer on top of a framework image (accelerate:latest, ray_train:latest, ptl:latest, nemo2:latest), used by
+# sagemaker/pipeline.py to run the same training code as SageMaker Pipelines training steps:
+#
+#   docker buildx build --build-arg BASE_IMAGE=accelerate:latest -t accelerate-sagemaker -f Dockerfile.sagemaker .
+#
+# Adds only the SageMaker training toolkit (runs the step's entry point, launch.py) and the AWS CLI (moves the model
+# snapshot from S3 when no FSx for Lustre file system is used). Neither changes the framework's Python packages.
+ARG BASE_IMAGE=accelerate:latest
+FROM ${BASE_IMAGE}
+
+# Python environment the framework's packages live in (nemo2: /opt/venv/bin/python)
+ARG PYTHON=python
+
+RUN ${PYTHON} -m pip install --no-cache-dir sagemaker-training==5.1.4
+
+RUN apt-get update && apt-get install -y --no-install-recommends curl unzip && rm -rf /var/lib/apt/lists/* \
+    && curl -sSf "https://awscli.amazonaws.com/awscli-exe-linux-x86_64.zip" -o /tmp/awscliv2.zip \
+    && unzip -q /tmp/awscliv2.zip -d /tmp && /tmp/aws/install && rm -rf /tmp/awscliv2.zip /tmp/aws
+
+# The framework images set HOME=/app and WORKDIR /app for the local docker run; SageMaker runs the code from
+# /opt/ml/code and the step scripts set HOME themselves.
+WORKDIR /opt/ml/code

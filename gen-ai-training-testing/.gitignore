@@ -8,3 +8,5 @@
 */.local/
 # created in the working directory by the NeMo image when running peft_megatron.py
 */.cometml-runs/
+# sagemaker/pipeline.py: staged code, step scripts, pipeline definitions, --local work areas
+sagemaker/build/

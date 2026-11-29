@@ -164,6 +164,7 @@ The desktop provides four frameworks for fine-tuning LLMs with PEFT (LoRA) or fu
 * LoRA and full fine-tuning support
 * Automatic checkpoint conversion to HuggingFace format
 * Comprehensive testing and evaluation scripts
+* Optional runs as [Amazon SageMaker Pipelines](./gen-ai-training-testing/sagemaker/): each training flow (fine-tune → convert → test) as SageMaker training jobs with the same code, container and commands; data and checkpoints on FSx for Lustre if mounted, else S3
 * Experiment tracking with `--tracking`: MLflow on an [Amazon SageMaker managed MLflow](https://docs.aws.amazon.com/sagemaker/latest/dg/mlflow.html) App (created on first use, artifacts in the desktop's S3 bucket), local MLflow (SQLite), TensorBoard or Weights & Biases; see [Monitoring and Logging](./gen-ai-training-testing/README.md#monitoring-and-logging)
 * Docker containers for reproducibility
 

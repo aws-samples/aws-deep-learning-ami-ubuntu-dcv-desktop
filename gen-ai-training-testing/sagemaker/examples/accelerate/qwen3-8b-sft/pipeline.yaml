@@ -1,0 +1,21 @@
+# LoRA SFT of Qwen3-8B on dolphin with Accelerate + FSDP, then convert the last checkpoint to a merged Hugging Face
+# model and test it (vLLM generation on the held-out split, BERTScore). Same commands as accelerate/README.md.
+#   python pipeline.py run examples/accelerate/qwen3-8b-sft/pipeline.yaml
+huggingface:
+  models:
+    - model: Qwen/Qwen3-8B
+      revision: b968826d9c46dd6066d109eabc6255188de91218
+pipeline:
+  name: accelerate-qwen3-8b-sft
+  version: v1
+  framework: accelerate          # source: ../accelerate, image: containers/Dockerfile.accelerate + Dockerfile.sagemaker
+  steps:
+    - name: finetune
+      description: LoRA SFT with Accelerate and FSDP (text/peft_accelerate.py)
+      config: finetune.yaml
+    - name: convert
+      description: Merge the LoRA adapter of the last checkpoint into a Hugging Face model (shared/convert_checkpoint_to_hf.py)
+      config: convert.yaml
+    - name: test
+      description: Generate on the test split with vLLM and score with BERTScore (shared/test_checkpoint.py)
+      config: test.yaml
