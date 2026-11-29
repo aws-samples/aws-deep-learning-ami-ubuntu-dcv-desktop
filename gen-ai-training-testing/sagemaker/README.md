@@ -83,6 +83,7 @@ Each run writes its staged code, step scripts, pipeline definition and image bui
 |---|---|---|
 | [accelerate/qwen3-8b-sft](examples/accelerate/qwen3-8b-sft) | `finetune`: LoRA SFT of Qwen3-8B on dolphin (`text/peft_accelerate.py`, FSDP); `convert`: merge the last checkpoint into a Hugging Face model; `test`: vLLM generation on the test split and BERTScore | 1 × `ml.g6e.48xlarge` (8× L40S 48 GB) per step; `ml.p4d.24xlarge` (8× A100 40 GB) with `--instance_type` |
 | [accelerate/qwen3-vl-8b-sft](examples/accelerate/qwen3-vl-8b-sft) | `finetune`: LoRA SFT of Qwen3-VL-8B-Instruct on 40,000 LLaVA-NeXT samples (`multimodal/vision_language/peft_accelerate.py`, FSDP); `test`: vLLM answers to the held-out image questions and BERTScore (`multimodal/vision_language/test_checkpoint.py`, which merges the LoRA adapter first) | as above |
+| [accelerate/qwen3.5-9b-sft](examples/accelerate/qwen3.5-9b-sft) | The same two steps for Qwen3.5-9B (natively multimodal, hybrid linear/full attention; `qwen3.5` adapter) | as above; tested locally (`--local`) |
 
 The recipes use the 8× L40S batch splits from the framework READMEs, with the same effective batch as the H100
 defaults: text SFT 2 sequences per GPU × 4 accumulation steps (64 per step), VLM SFT 1 × 16 (128 per step).

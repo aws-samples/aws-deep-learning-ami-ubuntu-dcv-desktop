@@ -1,0 +1,19 @@
+resources:
+  instance_count: 1
+  instance_type: ml.g6e.48xlarge
+  volume_size: 500
+train:
+  env:
+    - name: TOKENIZERS_PARALLELISM
+      value: "false"
+  command:
+    - python
+  args:
+    - multimodal/vision_language/test_checkpoint.py
+    - --model_id=Qwen/Qwen3.5-9B
+    - --output_dir=$WORK_DIR/results
+    - --test_path=$WORK_DIR/data/test.jsonl
+    - --max_samples=512
+    - --tensor_parallel_size=8
+post_script:
+  - 'ls $WORK_DIR/results/final/predictions.jsonl >/dev/null 2>&1 || { echo "ERROR: no predictions in $WORK_DIR/results/final"; exit 1; }'

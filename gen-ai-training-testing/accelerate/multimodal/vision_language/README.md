@@ -2,12 +2,22 @@
 
 > **Note**: For installation instructions, see the [parent README](../../README.md).
 
-Train and continually pre-train Qwen3-VL vision-language models using Hugging Face Trainer and Accelerate with the adapter pattern for extensibility.
+Train and continually pre-train Qwen3-VL and Qwen3.5 vision-language models using Hugging Face Trainer and Accelerate with the adapter pattern for extensibility.
 
 ## Supported Models
 
-**Qwen3-VL (Latest):**
+**Qwen3-VL:**
 - **Qwen/Qwen3-VL-8B-Instruct** ⭐ Recommended
+
+**Qwen3.5** (natively multimodal; dense models, instruct and `-Base`):
+- **Qwen/Qwen3.5-9B** (tested), Qwen/Qwen3.5-0.8B, -2B, -4B, -27B
+
+Qwen3.5 decoders are hybrid: three of every four layers are Gated DeltaNet linear attention, the fourth full attention.
+The `qwen3.5` adapter (`adapters/qwen3_5_adapter.py`) puts LoRA on both kinds of layers (`q/k/v/o_proj`,
+`in_proj_qkv`, `in_proj_z`, `out_proj`) and the MLP. The linear-attention layers run with flash-linear-attention's
+Triton kernels, installed in the container: a Qwen3.5-9B forward and backward pass (2 × 4,096 tokens, one H100) takes
+1.34 s with them and 3.9 s with transformers' PyTorch fallback. The MoE models (35B-A3B, 122B-A10B, 397B-A17B) are
+not supported: their experts are fused parameter tensors that LoRA on module names does not reach.
 
 ## Quick Start
 
@@ -69,8 +79,17 @@ python multimodal/vision_language/test_checkpoint.py \
   --test_path "datasets/lmms-lab_LLaVA-NeXT-Data/default_n40000/train=90%-val=5%-test=5%/test.jsonl"
 ```
 
-On 8× H100 with 256 test samples from LLaVA-NeXT-Data (40k-sample subset): base Qwen3-VL-8B-Instruct 0.902, full
-fine-tune for 300 steps 0.966.
+On 8× H100 with 256 test samples from LLaVA-NeXT-Data (40k-sample subset), 300 training steps (128 samples per step):
+
+| Model | Base | LoRA SFT | Full SFT |
+|---|---|---|---|
+| Qwen3-VL-8B-Instruct | 0.902 | — | 0.966 |
+| Qwen3.5-9B | 0.828 | 0.953 | 0.966 |
+
+Pass `--model_id` for Qwen3.5 (it is the LoRA base and supplies the processor). The test prompts use the non-thinking
+form of the chat template (`enable_thinking=False`), as SFT trains it. Qwen3.5's base answers are long (105 tokens on
+average, against 28 after LoRA SFT and 16 after full SFT), which is most of its lower base score against the dataset's
+short reference answers.
 
 ### Test Adapters
 
@@ -375,7 +394,9 @@ only a batch size of 1 worked.
 | `cpt_accelerate.py` (4,096 tokens) | 1 × 16 | **8 × 2** | — → 3.1 | 62 GB |
 
 Qwen3-VL-8B-Instruct, LLaVA-NeXT-Data (40,000-sample subset), FSDP over 8 GPUs, vision encoder frozen, 20-step
-measurements on p5.48xlarge. LoRA at 16 × 1 is faster still (3.1 s/step, 56 GB) but leaves less room for long samples
+measurements on p5.48xlarge. Qwen3.5-9B on 8× H100: LoRA at the 8 × 2 default 4.2 s/step, 48 GB; full fine-tuning
+needs `--per_device_train_batch_size 4 --per_device_eval_batch_size 4 --gradient_accumulation_steps 4` (at 8 × 2 the
+GPUs fill to 80 GB and the first checkpoint save fails in NCCL): 6.9 s/step, 69 GB. LoRA at 16 × 1 is faster still (3.1 s/step, 56 GB) but leaves less room for long samples
 (`--max_seq_length` 8,192). On 8× L40S pass `--per_device_train_batch_size 1 --per_device_eval_batch_size 1
 --gradient_accumulation_steps 16`.
 
@@ -401,6 +422,11 @@ measurements on p5.48xlarge. LoRA at 16 × 1 is faster still (3.1 s/step, 56 GB)
 - **GPUs**: tested on 8× H100 80GB and 8× L40S 48GB (see [Tested machines](#tested-machines-and-batch-defaults))
 - **Batch**: 128 samples per step on both (H100: 8 per device × 2 accumulation; L40S: 1 × 16)
 - **Memory (H100, frozen vision encoder)**: 32 GB per GPU with LoRA, 62 GB with full fine-tuning
+
+### Qwen3.5-9B
+- **GPUs**: tested on 8× H100 80GB
+- **Batch**: 128 samples per step (LoRA: 8 × 2; full fine-tuning: 4 × 4)
+- **Memory (H100, frozen vision encoder)**: 48 GB per GPU with LoRA, 69 GB with full fine-tuning
 
 ## Key Features
 

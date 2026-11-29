@@ -1,0 +1,20 @@
+# LoRA SFT of Qwen3.5-9B (natively multimodal; hybrid Gated DeltaNet linear attention and full attention) on 40k
+# LLaVA-NeXT samples with Accelerate + FSDP, then test it: vLLM answers to the first question about each held-out image,
+# scored with BERTScore. Same commands as accelerate/multimodal/vision_language. The fine-tune step saves a bf16 LoRA
+# adapter (final/); the test step merges it into final.merged.
+#   python pipeline.py run examples/accelerate/qwen3.5-9b-sft/pipeline.yaml
+huggingface:
+  models:
+    - model: Qwen/Qwen3.5-9B
+      revision: c202236235762e1c871ad0ccb60c8ee5ba337b9a
+pipeline:
+  name: accelerate-qwen3-5-9b-sft
+  version: v1
+  framework: accelerate
+  steps:
+    - name: finetune
+      description: LoRA SFT of a vision-language model with Accelerate and FSDP (multimodal/vision_language/peft_accelerate.py)
+      config: finetune.yaml
+    - name: test
+      description: Answer held-out image questions with vLLM and score with BERTScore (multimodal/vision_language/test_checkpoint.py)
+      config: test.yaml

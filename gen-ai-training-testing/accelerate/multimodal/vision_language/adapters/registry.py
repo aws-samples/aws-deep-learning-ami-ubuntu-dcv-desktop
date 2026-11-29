@@ -8,11 +8,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from base.base_adapter import BaseVLMAdapter
 from .qwen_vl_adapter import QwenVLAdapter
+from .qwen3_5_adapter import Qwen35Adapter
 
 
 # Registry of all available adapters
 ADAPTER_REGISTRY: Dict[str, Type[BaseVLMAdapter]] = {
     "qwen-vl": QwenVLAdapter,
+    "qwen3.5": Qwen35Adapter,
     # Add more adapters here as they're implemented:
     # "llava": LLaVAAdapter,
     # "blip2": BLIP2Adapter,

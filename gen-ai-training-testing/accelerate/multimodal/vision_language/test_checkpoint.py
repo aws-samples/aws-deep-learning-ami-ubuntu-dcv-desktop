@@ -110,7 +110,10 @@ def generate(args, model_dir, out_path):
             batch, refs, prompts = samples[i:i + args.batch_size], [], []
             for s in batch:
                 messages, ref, has_image = first_turn(s)
-                prompt = {"prompt": processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True)}
+                # enable_thinking=False: answer directly, as SFT trained it (Qwen3.5's template otherwise opens a <think>
+                # block); templates without thinking ignore it
+                prompt = {"prompt": processor.apply_chat_template(messages, tokenize=False, add_generation_prompt=True,
+                                                                  enable_thinking=False)}
                 if has_image:
                     prompt["multi_modal_data"] = {"image": Image.open(root / s["image"]).convert("RGB")}
                 prompts.append(prompt)
