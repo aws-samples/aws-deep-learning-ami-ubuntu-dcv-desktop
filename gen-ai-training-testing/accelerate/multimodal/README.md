@@ -17,14 +17,14 @@ multimodal/
 
 ## Status
 
-✅ **Vision-Language Training** - Fully implemented with Qwen3-VL support
+✅ **Vision-Language Training** - Fully implemented with Qwen3-VL and Qwen3.5 (dense models) support
 
 ## Modality Types
 
 ### Vision-Language (Text + Image)
 
 Train models that understand both text and images:
-- **Models**: Qwen3-VL (supported)
+- **Models**: Qwen3-VL, Qwen3.5 0.8B–27B (supported)
 - **Use Cases**: Visual question answering, image captioning, visual instruction following
 - **Documentation**: [vision_language/README.md](./vision_language/README.md)
 

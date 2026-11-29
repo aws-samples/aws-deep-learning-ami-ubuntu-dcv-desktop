@@ -109,7 +109,7 @@ See [multimodal/vision_language/README.md](./multimodal/vision_language/README.m
 - Early Stopping and Best Model Saving
 
 ### Multi-Modal Training
-- Vision-language model fine-tuning (Qwen3-VL)
+- Vision-language model fine-tuning (Qwen3-VL; Qwen3.5 dense models), and testing with vLLM + BERTScore
 - Image + text dataset processing
 - Multi-modal LoRA support
 - Vision encoder freezing and fine-tuning options

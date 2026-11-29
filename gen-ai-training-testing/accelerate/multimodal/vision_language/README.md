@@ -465,11 +465,13 @@ vision_language/
 │
 ├── adapters/
 │   ├── qwen_vl_adapter.py   # Qwen-VL implementation
+│   ├── qwen3_5_adapter.py   # Qwen3.5 (hybrid linear/full attention)
 │   └── registry.py          # Adapter registry & auto-detection
 │
 ├── dataset_module.py         # VLM dataset preparation & converters
 ├── peft_accelerate.py        # SFT training script
 ├── cpt_accelerate.py         # Continual pre-training script
+├── test_checkpoint.py        # vLLM generation + BERTScore on the test split
 └── test_adapters.py          # Adapter tests
 ```
 

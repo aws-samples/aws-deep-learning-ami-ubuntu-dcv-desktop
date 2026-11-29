@@ -79,14 +79,31 @@ Each run writes its staged code, step scripts, pipeline definition and image bui
 
 ## Recipes
 
-| Recipe | Steps | Instances |
-|---|---|---|
-| [accelerate/qwen3-8b-sft](examples/accelerate/qwen3-8b-sft) | `finetune`: LoRA SFT of Qwen3-8B on dolphin (`text/peft_accelerate.py`, FSDP); `convert`: merge the last checkpoint into a Hugging Face model; `test`: vLLM generation on the test split and BERTScore | 1 × `ml.g6e.48xlarge` (8× L40S 48 GB) per step; `ml.p4d.24xlarge` (8× A100 40 GB) with `--instance_type` |
-| [accelerate/qwen3-vl-8b-sft](examples/accelerate/qwen3-vl-8b-sft) | `finetune`: LoRA SFT of Qwen3-VL-8B-Instruct on 40,000 LLaVA-NeXT samples (`multimodal/vision_language/peft_accelerate.py`, FSDP); `test`: vLLM answers to the held-out image questions and BERTScore (`multimodal/vision_language/test_checkpoint.py`, which merges the LoRA adapter first) | as above |
-| [accelerate/qwen3.5-9b-sft](examples/accelerate/qwen3.5-9b-sft) | The same two steps for Qwen3.5-9B (natively multimodal, hybrid linear/full attention; `qwen3.5` adapter) | as above; tested locally (`--local`) |
+| Recipe | Steps | Instances | Tested |
+|---|---|---|---|
+| [accelerate/qwen3-8b-sft](examples/accelerate/qwen3-8b-sft) | `finetune`: LoRA SFT of Qwen3-8B on dolphin (`text/peft_accelerate.py`, FSDP); `convert`: merge the last checkpoint into a Hugging Face model; `test`: vLLM generation on the test split and BERTScore | 1 × `ml.g6e.48xlarge` (8× L40S 48 GB) per step; `ml.p4d.24xlarge` (8× A100 40 GB) with `--instance_type` | SageMaker `ml.g6e.48xlarge` (all three steps) and `--local` |
+| [accelerate/qwen3-vl-8b-sft](examples/accelerate/qwen3-vl-8b-sft) | `finetune`: LoRA SFT of Qwen3-VL-8B-Instruct on 40,000 LLaVA-NeXT samples (`multimodal/vision_language/peft_accelerate.py`, FSDP); `test`: vLLM answers to the held-out image questions and BERTScore (`multimodal/vision_language/test_checkpoint.py`, which merges the LoRA adapter first) | as above | `--local` |
+| [accelerate/qwen3.5-9b-sft](examples/accelerate/qwen3.5-9b-sft) | The same two steps for Qwen3.5-9B (natively multimodal, hybrid linear/full attention; `qwen3.5` adapter) | as above | `--local` |
 
 The recipes use the 8× L40S batch splits from the framework READMEs, with the same effective batch as the H100
 defaults: text SFT 2 sequences per GPU × 4 accumulation steps (64 per step), VLM SFT 1 × 16 (128 per step).
+
+### Notes from testing on SageMaker
+
+- **Same results as locally.** `accelerate/qwen3-8b-sft` with 20 fine-tuning steps gave the same eval losses on
+  `ml.g6e.48xlarge` as with `--local` on 8× H100, and BERTScore 0.8374 against 0.8368. The convert and test steps found
+  the fine-tune step's checkpoints and MLflow run through the S3 work area, and the test step's score was added to the
+  fine-tune step's MLflow run.
+- **Capacity.** Each step is a separate training job on new instances. When an instance type is scarce in the region,
+  each step can wait for capacity ("Training job waiting for capacity"); in testing in us-east-2, g6e steps waited from
+  25 minutes to over 2 hours. `--warm_pool_minutes` keeps a step's instances for the next step of the same type, given
+  warm pool quota.
+- **Slow GPU communication on `ml.g6e.48xlarge`.** In the training container the eight L40S GPUs have no peer-to-peer
+  access (PCIe Gen4 ×8 links across two NUMA nodes), so NCCL goes through host memory: an 8-GPU all-reduce reaches
+  about 3 GiB/s bus bandwidth (8× H100 with NVLink: 400 GiB/s). No NCCL setting tested improved it (more channels,
+  `NCCL_SHM_USE_CUDA_MEMCPY`, protocol). GPU compute is normal (about 220 TFLOPS bf16 per GPU, against about
+  790 on H100). FSDP all-gathers the whole model for every micro-batch, which this bandwidth slows down: LoRA SFT of Qwen3-8B at 2 × 4 ran at 44.7 s/step, against 8.0 s/step for the same split on 8× H100, about
+  1.6 times what the compute difference alone predicts. Fewer, larger micro-batches reduce the communication per step.
 
 To add a recipe, copy one and edit its YAML files. A step YAML has these keys:
 

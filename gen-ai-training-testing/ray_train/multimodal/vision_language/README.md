@@ -81,7 +81,9 @@ python multimodal/vision_language/ray_train_vlm.py \
   --hf_dataset_name "lmms-lab/LLaVA-NeXT-Data"
 ```
 
-Images are automatically saved to disk during dataset preparation.
+Images are automatically saved to disk during dataset preparation. With `--hf_max_samples N` only the first N samples
+of the split are streamed from the Hub: the same samples as taking the first N of the full split, without downloading
+all of it (LLaVA-NeXT-Data: 86 GiB in 250 files; a 40,000-sample subset is about 2 GiB).
 
 ### Advanced Options
 
