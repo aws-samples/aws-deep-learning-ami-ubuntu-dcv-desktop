@@ -1,0 +1,20 @@
+# Qwen3-8B with vLLM (openai_server): four replicas, one per L40S of an ml.g6e.12xlarge, behind the image's nginx
+# (the same layout as launch.sh with TENSOR_PARALLEL_SIZE=1 on a 4-GPU machine).
+#   python endpoint.py deploy examples/openai_server-vllm/qwen3-8b-4x.yaml
+model:
+  id: Qwen/Qwen3-8B
+  revision: b968826d9c46dd6066d109eabc6255188de91218
+server:
+  inference_server: openai_server
+  inference_engine: vllm
+  device: cuda
+  env:
+    TENSOR_PARALLEL_SIZE: 1
+    MAX_MODEL_LEN: 8192
+    MAX_NUM_SEQS: 16
+endpoint:
+  name: qwen3-8b-vllm-4x
+  instance_type: ml.g6e.12xlarge
+  instance_count: 1
+  model_data_download_timeout: 1800
+  container_startup_health_check_timeout: 1800

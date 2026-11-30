@@ -48,6 +48,7 @@ max-num-batched-tokens: $MAX_MODEL_LEN
 trust-remote-code: $TRUST_REMOTE_CODE
 block-size: $BLOCK_SIZE
 no-enable-prefix-caching: true
+${SERVED_MODEL_NAME:+served-model-name: $SERVED_MODEL_NAME}
 ${ADDITIONAL_CONFIG:-}
 EOF
 

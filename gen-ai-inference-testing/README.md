@@ -14,6 +14,7 @@ This framework supports testing of Large Language Models (LLMs) and encoder mode
 - **Testing Frameworks**: Locust load testing and LiteLLM proxy testing
 - **Model Types**: Text generation, multimodal, code generation, embeddings, classification, and reranking
 - **Automated Containerization**: Docker-based deployment with automated container building
+- **Amazon SageMaker endpoints**: deploy a server as a SageMaker real-time endpoint and test it with the same tools, through an OpenAI-compatible proxy ([sagemaker/](./sagemaker/))
 
 ## Project Structure
 
@@ -52,6 +53,7 @@ gen-ai-inference-testing/
 ├── dynamo/                  # NVIDIA Dynamo (vLLM engine, CUDA) run script
 ├── djl_serving/             # DJL serving configurations
 ├── bench/                   # SLO tooling: vllm bench serve sweeps, streaming Locust cross-check, analysis
+├── sagemaker/               # Deploy the servers as SageMaker endpoints; OpenAI-compatible proxy for the test tools
 ├── .claude/skills/slo-bench/ # Claude Code skill that runs bench/ and reports SLOs
 └── docs/neuron/             # vLLM on Neuron: design of the native TorchNeuron stack (trn2/trn3)
 ```
@@ -100,6 +102,22 @@ gen-ai-inference-testing/
 - **Sequence Classification**: Text classification models
 - **Token Classification**: Named entity recognition models
 - **Masked Language Models**: BERT-style models
+
+## Running on Amazon SageMaker
+
+[sagemaker/](./sagemaker/) deploys the `openai_server` vLLM image (CUDA) as an Amazon SageMaker real-time endpoint
+and puts the endpoint behind an OpenAI-compatible proxy on localhost, so `bench/`, the `slo-bench` skill, the Locust
+notebooks and LiteLLM test it unchanged:
+
+```bash
+cd sagemaker
+python endpoint.py deploy examples/openai_server-vllm/qwen3-8b.yaml       # image to ECR, model from S3, endpoint
+python endpoint.py bench my-sweep -e SHAPES="1024:128" -e CONCURRENCIES="1 4 16"
+python endpoint.py delete
+```
+
+The model comes from S3, shared with the training pipelines' snapshots; `--model` serves a model fine-tuned by a
+SageMaker training pipeline. See [sagemaker/README.md](./sagemaker/README.md).
 
 ## Configuration System
 

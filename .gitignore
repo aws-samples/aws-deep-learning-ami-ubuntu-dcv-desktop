@@ -5,3 +5,5 @@
 **/tmp/
 .vscode
 .DS_Store
+# gen-ai-inference-testing/sagemaker/endpoint.py: per-deployment image build logs and deploy records
+gen-ai-inference-testing/sagemaker/build/

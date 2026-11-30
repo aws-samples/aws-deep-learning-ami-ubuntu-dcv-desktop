@@ -1,0 +1,4 @@
+# endpoint.py and proxy.py on the desktop (not in the serving images); no SageMaker Python SDK needed
+boto3
+pyyaml
+huggingface_hub

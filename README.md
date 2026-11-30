@@ -144,6 +144,7 @@ Once you have successfully connected to the Deep Learning Desktop with the DCV c
 * Automatic model caching to EFS
 * Hardware auto-detection (CUDA GPUs or Neuron devices)
 * Performance metrics with latency, throughput, and error rates
+* Optional deployment as [Amazon SageMaker endpoints](./gen-ai-inference-testing/sagemaker/) (vLLM on CUDA), tested with the same tools through an OpenAI-compatible proxy; serves models fine-tuned by the SageMaker training pipelines
 
 ### Generative AI Training Testing
 

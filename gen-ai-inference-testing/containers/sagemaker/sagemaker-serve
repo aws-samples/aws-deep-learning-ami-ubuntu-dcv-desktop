@@ -1,0 +1,10 @@
+#!/bin/bash
+# Entry point of the SageMaker hosting layer. SageMaker starts the container with the argument "serve" (ignored).
+# Defaults for a SageMaker endpoint; the endpoint's environment (sagemaker/endpoint.py) sets the rest:
+#   MODEL_ID           the model SageMaker copies from S3 (ModelDataSource) to /opt/ml/model
+#   SERVED_MODEL_NAME  the model name clients send (e.g. the Hugging Face id); run.sh passes it to vLLM
+export MODEL_ID="${MODEL_ID:-/opt/ml/model}"
+export DEVICE="${DEVICE:-cuda}"
+export HF_HOME="${HF_HOME:-/tmp/huggingface}"
+echo "sagemaker-serve: MODEL_ID=$MODEL_ID SERVED_MODEL_NAME=${SERVED_MODEL_NAME:-} TENSOR_PARALLEL_SIZE=${TENSOR_PARALLEL_SIZE:-} $(nvidia-smi -L 2>/dev/null | wc -l) GPUs"
+exec /scripts/run.sh
