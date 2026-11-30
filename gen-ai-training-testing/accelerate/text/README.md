@@ -377,6 +377,9 @@ accelerate launch --config_file peft_accelerate_config.yaml text/peft_accelerate
   --gradient_accumulation_steps 4
 ```
 
+Larger models, 8× H100: Qwen3-32B LoRA at 2 × 4 (64 sequences per step) runs at 15.5 s/step with 30 GB per GPU, and
+after 300 steps on dolphin scores BERTScore 0.912 (`shared/test_checkpoint.py`, after `convert_checkpoint_to_hf.py`).
+
 ## Using Different Datasets
 
 ### Dataset Configuration

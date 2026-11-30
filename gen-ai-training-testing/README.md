@@ -19,6 +19,7 @@ This directory provides four frameworks for fine-tuning LLMs with Parameter-Effi
 * Automatic checkpoint conversion to HuggingFace format
 * Comprehensive testing and evaluation scripts
 * Docker containerization for reproducibility
+* A smoke test of every training script ([tests/smoke.sh](#smoke-test))
 * Optional runs on Amazon SageMaker: each flow as a [SageMaker Pipeline](./sagemaker/) of training jobs, with the same code and commands
 
 **Supported Hardware:**
@@ -242,6 +243,26 @@ python pipeline.py logs --follow
 Steps share data and checkpoints through FSx for Lustre if the desktop mounts it, else through S3 (the desktop's
 bucket). Metrics go to the SageMaker managed MLflow App. `--local` runs the same step scripts with docker on the
 desktop. See [sagemaker/README.md](./sagemaker/README.md).
+
+## Smoke Test
+
+`tests/smoke.sh` runs every training script for a few steps in its framework's container, followed by the
+checkpoint conversion and test where the framework has them: Accelerate (SFT, CPT, DPO, reward model, PPO, VLM SFT
+for Qwen3-VL and Qwen3.5, VLM CPT), Ray Train (SFT, VLM SFT for Qwen3-VL and Qwen3.5), PyTorch Lightning and NeMo.
+It checks that nothing is broken after an image, library or code change; it does not measure quality. It needs one
+machine with 8 GPUs and the four images built as the framework READMEs describe; about 2 hours, most of it model
+loading and data preparation.
+
+```bash
+tests/smoke.sh --list                  # test names
+tests/smoke.sh                         # all, in order (later tests use earlier outputs: DPO the SFT model, ...)
+tests/smoke.sh --only acc-vlm,acc-vlm-test
+tests/smoke.sh --from ray-sft
+```
+
+`SMOKE_HOME` (default `~/smoke-home`) is the containers' `HOME` (prepared datasets, outputs and
+`logs/<timestamp>/`, with one log per test and `summary.txt`); `HF_CACHE` (default `~/.cache/huggingface`) is the
+Hugging Face cache, shared across runs. The exit status is the number of failed tests.
 
 ## Requirements
 
