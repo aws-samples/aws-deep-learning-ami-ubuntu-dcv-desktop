@@ -303,6 +303,12 @@ def build_config(config: Config):
                 prompt_column="input", completion_column="output", separator=" ",
             ),
         )
+    elif getattr(cfg.dataset, "enable_offline_packing", False) and cfg.train.micro_batch_size > 1:
+        # The recipe's own dataset (SQuAD) is packed offline, and Megatron-Bridge trains packed sequences only at
+        # micro batch 1. Keep the global batch: Megatron makes up the difference with more accumulation steps.
+        print(f"The recipe's dataset uses packed sequences: micro batch {cfg.train.micro_batch_size} -> 1, global "
+              f"batch {cfg.train.global_batch_size} unchanged")
+        cfg.train.micro_batch_size = 1
 
     return cfg
 

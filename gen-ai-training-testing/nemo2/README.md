@@ -132,6 +132,11 @@ Megatron-Bridge exposes a config factory per model and mode, named
 `qwen3_8b_peft_config`, or `qwen3_8b_sft_config` with `--full_ft`. The factories live in
 `megatron.bridge.recipes.*`.
 
+`--recipe_cls_name` must match the model passed with `--hf_model_id`: the recipe sets the model architecture, so the
+default `qwen3_8b` with a Qwen3-32B snapshot fails at load with `Shape mismatch for megatron param
+decoder.final_layernorm.weight` (4096 against 5120). Tested on 8× H100 80GB: Qwen3-32B LoRA with
+`--recipe_cls_name qwen3_32b --tensor_parallel_size 4`, 3.9 s per iteration (16 samples), 28 GB per GPU.
+
 ## Using Different Datasets
 
 ### Dataset Configuration
@@ -542,7 +547,9 @@ Templates and field mapping behave exactly as before: `{placeholder}` names in
 `PromptCompletionSFTPreprocessingConfig(prompt_column="input", completion_column="output")`.
 
 Omit `--dataset_root` entirely to use the recipe's own dataset (SQuAD), which needs no
-preparation step.
+preparation step. That dataset is packed into fixed-length
+sequences, which Megatron-Bridge trains only at micro batch 1, so the script then uses `--micro_batch_size 1` and
+keeps the global batch (more accumulation steps).
 
 ### Complete Example with All Options
 
