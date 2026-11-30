@@ -44,6 +44,11 @@ RUN pip uninstall -y transformer_engine
 # to a SageMaker managed MLflow App with the instance role's credentials. Installs no torch/transformers changes.
 RUN pip install --no-cache-dir mlflow==3.18.0 sagemaker-mlflow==0.6.0
 
+# Qwen3.5 (multimodal/vision_language): 3 of every 4 decoder layers are Gated DeltaNet linear attention. transformers
+# runs them with flash-linear-attention's Triton kernels when it is installed, else a much slower PyTorch fallback.
+# Pure Triton; installs no other packages. (causal-conv1d is not needed: its fallback is a small depthwise conv.)
+RUN pip install --no-cache-dir flash-linear-attention==0.6.0
+
 # Keeps Python from generating .pyc files in the container
 ENV PYTHONDONTWRITEBYTECODE=1
 

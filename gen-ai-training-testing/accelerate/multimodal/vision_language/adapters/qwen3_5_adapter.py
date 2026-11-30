@@ -5,8 +5,8 @@ in_proj_qkv, in_proj_z, in_proj_a, in_proj_b, out_proj) and every fourth is full
 encoder and the chat format (<|image_pad|> between <|vision_start|> and <|vision_end|>) are Qwen-VL's, so message
 formatting, image processing and tokenization are inherited from QwenVLAdapter.
 
-Linear attention runs fast with flash-linear-attention's Triton kernels (installed in Dockerfile.accelerate); without
-them transformers falls back to a much slower PyTorch implementation.
+Linear attention runs fast with flash-linear-attention's Triton kernels (installed in Dockerfile.accelerate and
+Dockerfile.ray_train); without them transformers falls back to a much slower PyTorch implementation.
 
 The dense models are supported (0.8B to 27B, instruct and -Base). The MoE models (35B-A3B, 122B-A10B, 397B-A17B) are
 not: their experts are fused parameter tensors, which LoRA on module names does not reach.
