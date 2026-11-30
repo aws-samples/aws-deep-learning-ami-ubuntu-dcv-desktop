@@ -63,6 +63,7 @@ accelerate/
 │
 └── peft_accelerate_config.yaml   # FSDP configuration for PEFT/SFT
 └── cpt_accelerate_config.yaml    # FSDP configuration for CPT
+└── peft_accelerate_offload_config.yaml  # FSDP with CPU offload, for full fine-tuning models that do not fit the GPUs
 ```
 
 ## Quick Start

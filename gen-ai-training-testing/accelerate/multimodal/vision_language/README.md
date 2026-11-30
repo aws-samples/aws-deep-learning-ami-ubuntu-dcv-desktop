@@ -444,9 +444,12 @@ GPUs fill to 80 GB and the first checkpoint save fails in NCCL): 6.9 s/step, 69 
   settings its answers stay much shorter than the dataset's (10 words on average, against 16 in the references and 18
   from Qwen3.5-9B after the same training), which BERTScore penalises (0.928); the larger model needs more steps or a
   higher learning rate to take on the dataset's answer style.
-- **Full fine-tuning** does not fit 8× H100 80GB with this FSDP configuration: at 2 × 8 and at 1 × 16 alike, 72.6 GB
-  per GPU is in use before the first backward pass completes (model and gradient state, not activations). It would
-  need FSDP CPU offload (`fsdp_offload_params: true` in the accelerate config) or more GPUs.
+- **Full fine-tuning** needs FSDP CPU offload on 8× H100 80GB: with the default config, 72.6 GB per GPU is in use
+  before the first backward pass completes, at 2 × 8 and at 1 × 16 alike (model and gradient state, not
+  activations). With `--config_file peft_accelerate_offload_config.yaml` (parameters, gradients and optimizer state on
+  the CPU) it trains at 2 × 8: 58 s/step (about 100 s/step after the first checkpoint save, with the GPUs near full),
+  about 740 GB of host RAM. After only 20 steps it scores BERTScore 0.965, with answers in the dataset's style (18
+  tokens on average).
 
 ## Key Features
 
