@@ -114,6 +114,11 @@ class BaseVLMAdapter(ABC):
         pass
     
     @abstractmethod
+    def get_response_markers(self):
+        """(start, end) strings around an assistant turn in the formatted conversation, for training on the
+        responses only (VLMDataset._mask_instruction_tokens); None to fall back to an approximation."""
+        return None
+
     def get_special_tokens(self) -> Dict[str, str]:
         """Get model-specific special tokens."""
         pass

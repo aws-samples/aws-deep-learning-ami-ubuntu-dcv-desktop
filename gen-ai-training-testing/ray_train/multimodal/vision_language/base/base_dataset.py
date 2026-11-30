@@ -231,17 +231,48 @@ class VLMDataset(Dataset):
         conversations: list,
         formatted_text: str
     ) -> torch.Tensor:
-        """Mask instruction tokens (only train on assistant responses)."""
-        human_turns = sum(1 for conv in conversations if conv['from'] == 'human')
-        
-        if human_turns > 0:
+        """Train on the assistant responses only: every label is -100 except the tokens of each assistant turn, from
+        after the adapter's response-start marker (Qwen chat format: "<|im_start|>assistant\\n") through its end marker
+        ("<|im_end|>", so the model learns to stop). Every assistant turn of a multi-turn conversation is a target;
+        user turns, the system prompt and the image tokens are not.
+
+        An adapter without response markers keeps the earlier approximation (the first 60% of the tokens masked)."""
+        markers = self._response_marker_ids()
+        if markers is None:
+            if not getattr(self, "_warned_heuristic", False):
+                print("WARNING: adapter defines no response markers; masking the first 60% of each sample instead")
+                self._warned_heuristic = True
             mask_until = int(len(labels) * 0.6)
-            if isinstance(labels, torch.Tensor):
-                labels[:mask_until] = -100
+            labels[:mask_until] = -100
+            return labels
+        start, end = markers
+        ids = labels.tolist()
+        masked = torch.full_like(labels, -100)
+        i, n, found = 0, len(ids), False
+        while i <= n - len(start):
+            if ids[i:i + len(start)] == start:
+                j = i + len(start)
+                k = j
+                while k < n and ids[k:k + len(end)] != end:
+                    k += 1
+                stop = min(k + len(end), n)          # include the end marker; a truncated turn runs to the end
+                masked[j:stop] = labels[j:stop]
+                found = True
+                i = stop
             else:
-                labels = [-100] * mask_until + labels[mask_until:]
-        
-        return labels
+                i += 1
+        if not found and not getattr(self, "_warned_no_response", False):
+            print("WARNING: a sample has no assistant response after tokenization (truncated?); it contributes no loss")
+            self._warned_no_response = True
+        return masked
+
+    def _response_marker_ids(self):
+        """(start ids, end ids) of an assistant turn from the adapter, tokenized once; None if it defines none."""
+        if not hasattr(self, "_markers"):
+            m = self.adapter.get_response_markers() if hasattr(self.adapter, "get_response_markers") else None
+            self._markers = None if m is None else tuple(
+                self.tokenizer.encode(t, add_special_tokens=False) for t in m)
+        return self._markers
 
 
 class VLMCPTDataset(VLMDataset):

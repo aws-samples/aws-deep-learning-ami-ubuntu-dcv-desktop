@@ -6,8 +6,15 @@ Train and continually pre-train Qwen3-VL vision-language models using Ray Train'
 
 ## Supported Models
 
-**Qwen3-VL (Latest):**
+**Qwen3-VL:**
 - **Qwen/Qwen3-VL-8B-Instruct** ⭐ Recommended
+
+**Qwen3.5** (natively multimodal; dense models, instruct and `-Base`; `qwen3.5` adapter):
+- **Qwen/Qwen3.5-9B** (tested: LoRA, 300 steps on 8× H100, 3.4 s/step), Qwen/Qwen3.5-0.8B, -2B, -4B, -27B
+
+See [../../../accelerate/multimodal/vision_language/README.md](../../../accelerate/multimodal/vision_language/README.md)
+for the Qwen3.5 architecture notes (LoRA targets on the linear-attention layers, flash-linear-attention). Test a converted
+model with the Accelerate image's `multimodal/vision_language/test_checkpoint.py --model_path <converted dir>`.
 
 ## Quick Start
 
@@ -191,6 +198,13 @@ The adapter converts the universal format to Qwen-VL's specific format automatic
 <|im_start|>assistant
 This is a cat.<|im_end|>
 ```
+
+**Training targets.** SFT trains on the assistant turns only: every label is masked except the tokens after each
+`<|im_start|>assistant\n` up to and including its `<|im_end|>` (so the model learns to stop). In a multi-turn
+conversation every answer is a target; the system prompt, the user turns and the image tokens are not. An adapter
+gives these markers with `get_response_markers()`; one without them falls back to masking the first 60% of each
+sample. (Until this change every adapter used that approximation, which trained on image tokens and user turns and
+skipped each conversation's first answer.)
 
 ### Creating Custom Datasets
 

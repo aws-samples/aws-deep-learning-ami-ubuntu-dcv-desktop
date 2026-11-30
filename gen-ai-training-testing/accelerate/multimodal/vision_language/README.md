@@ -83,12 +83,15 @@ On 8× H100 with 256 test samples from LLaVA-NeXT-Data (40k-sample subset), 300 
 
 | Model | Base | LoRA SFT | Full SFT |
 |---|---|---|---|
-| Qwen3-VL-8B-Instruct | 0.902 | — | 0.966 |
-| Qwen3.5-9B | 0.828 | 0.953 | 0.966 |
+| Qwen3-VL-8B-Instruct | 0.902 | 0.956 | 0.966 |
+| Qwen3.5-9B | 0.828 | 0.957 | 0.967 |
+
+With assistant-turn label masking (see [How Adapters Work](#how-adapters-work)); with the earlier approximation the
+same runs scored 0.953 (Qwen3.5-9B LoRA), 0.966 (Qwen3.5-9B full) and 0.966 (Qwen3-VL-8B full).
 
 Pass `--model_id` for Qwen3.5 (it is the LoRA base and supplies the processor). The test prompts use the non-thinking
 form of the chat template (`enable_thinking=False`), as SFT trains it. Qwen3.5's base answers are long (105 tokens on
-average, against 28 after LoRA SFT and 16 after full SFT), which is most of its lower base score against the dataset's
+average, against 22 after LoRA SFT and 16 after full SFT), which is most of its lower base score against the dataset's
 short reference answers.
 
 ### Test Adapters
@@ -227,6 +230,13 @@ The adapter converts the universal format to Qwen-VL's specific format automatic
 <|im_start|>assistant
 This is a cat.<|im_end|>
 ```
+
+**Training targets.** SFT trains on the assistant turns only: every label is masked except the tokens after each
+`<|im_start|>assistant\n` up to and including its `<|im_end|>` (so the model learns to stop). In a multi-turn
+conversation every answer is a target; the system prompt, the user turns and the image tokens are not. An adapter
+gives these markers with `get_response_markers()`; one without them falls back to masking the first 60% of each
+sample. (Until this change every adapter used that approximation, which trained on image tokens and user turns and
+skipped each conversation's first answer.)
 
 ### Creating Custom Datasets
 
@@ -427,6 +437,16 @@ GPUs fill to 80 GB and the first checkpoint save fails in NCCL): 6.9 s/step, 69 
 - **GPUs**: tested on 8× H100 80GB
 - **Batch**: 128 samples per step (LoRA: 8 × 2; full fine-tuning: 4 × 4)
 - **Memory (H100, frozen vision encoder)**: 48 GB per GPU with LoRA, 69 GB with full fine-tuning
+
+### Qwen3.5-27B
+- **LoRA**: tested on 8× H100 80GB at `--per_device_train_batch_size 4 --per_device_eval_batch_size 4
+  --gradient_accumulation_steps 4` (128 samples per step): 15 s/step, 39 GB per GPU. After 300 steps at the 9B's
+  settings its answers stay much shorter than the dataset's (10 words on average, against 16 in the references and 18
+  from Qwen3.5-9B after the same training), which BERTScore penalises (0.928); the larger model needs more steps or a
+  higher learning rate to take on the dataset's answer style.
+- **Full fine-tuning** does not fit 8× H100 80GB with this FSDP configuration: at 2 × 8 and at 1 × 16 alike, 72.6 GB
+  per GPU is in use before the first backward pass completes (model and gradient state, not activations). It would
+  need FSDP CPU offload (`fsdp_offload_params: true` in the accelerate config) or more GPUs.
 
 ## Key Features
 

@@ -182,6 +182,11 @@ class QwenVLAdapter(BaseVLMAdapter):
     def get_default_image_size(self) -> int:
         return 448
     
+    def get_response_markers(self):
+        """Qwen chat format (Qwen3-VL and Qwen3.5): an assistant turn runs from "<|im_start|>assistant\\n" to
+        "<|im_end|>"."""
+        return ("<|im_start|>assistant\n", "<|im_end|>")
+
     def get_special_tokens(self) -> Dict[str, str]:
         return {
             "image_token": "<|image_pad|>",
