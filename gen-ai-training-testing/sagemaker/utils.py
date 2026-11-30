@@ -1,5 +1,5 @@
 """Helpers for pipeline.py: AWS context, FSx for Lustre detection, Hugging Face model snapshots in S3, and the
-SageMaker training image in ECR. Adapted from the distributed-training-pipeline example in amazon-sagemaker-examples.
+SageMaker training image in ECR.
 """
 import base64
 import hashlib

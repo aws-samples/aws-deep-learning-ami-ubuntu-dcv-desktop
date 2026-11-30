@@ -171,25 +171,32 @@ The desktop provides four frameworks for fine-tuning LLMs with PEFT (LoRA) or fu
 
 ### Amazon SageMaker AI
 
-The desktop is pre-configured for [Amazon SageMaker AI](https://aws.amazon.com/sagemaker-ai/).
+The desktop is pre-configured for [Amazon SageMaker AI](https://aws.amazon.com/sagemaker-ai/): its instance role can
+run SageMaker jobs and endpoints, and the desktop's S3 bucket (`desktop_s3_bucket`) holds their models, data and
+checkpoints.
 
-**Clone SageMaker AI Examples GitHub Repository:**
+**Training:** [gen-ai-training-testing/sagemaker](./gen-ai-training-testing/sagemaker/) runs the training flows
+(fine-tune → convert → test) as SageMaker Pipelines, with the same code, containers and commands as the local runs:
+
 ```bash
-mkdir ~/sagemaker-ai
-cd ~/sagemaker-ai
-git clone -b distributed-training-pipeline https://github.com/aws/amazon-sagemaker-examples.git
+cd gen-ai-training-testing/sagemaker
+python pipeline.py run examples/accelerate/qwen3-8b-sft/pipeline.yaml
+python pipeline.py logs --follow
 ```
-Install Python extension in Visual Code, and open the cloned `amazon-sagemaker-examples` repository within Visual Code.
 
-**Inference Examples:**
-1. Navigate to: `amazon-sagemaker-examples/advanced_functionality/large-model-inference-testing/large_model_inference.ipynb`
-2. Use conda `base` environment as kernel
-3. Skip to  **Initialize Notebook**
+Steps share data and checkpoints through FSx for Lustre when the desktop mounts it (see
+[Advanced Setup](#advanced-setup)), else through S3.
 
-**Training Examples (requires FSx for Lustre, see [Advanced Setup](#advanced-setup)):**
-1. Navigate to: `amazon-sagemaker-examples/advanced_functionality/distributed-training-pipeline/dist_training_pipeline.ipynb`
-2. Use conda `base` environment as kernel
-3. Skip to **Initialize Notebook**
+**Inference:** [gen-ai-inference-testing/sagemaker](./gen-ai-inference-testing/sagemaker/) deploys the inference
+servers as SageMaker real-time endpoints and tests them with the same tools as local servers, through an
+OpenAI-compatible proxy:
+
+```bash
+cd gen-ai-inference-testing/sagemaker
+python endpoint.py deploy examples/openai_server-vllm/qwen3-8b.yaml
+python endpoint.py bench my-sweep
+python endpoint.py delete
+```
 
 ## Managing the Desktop
 

@@ -5,11 +5,6 @@ Run the training flows of this directory (fine-tune → convert → test, ...) a
 the same code and commands as the local runs. Each step of a pipeline runs as a SageMaker training job on its own
 instances. The steps run in order and share data and checkpoints.
 
-This is adapted from the
-[distributed-training-pipeline](https://github.com/aws/amazon-sagemaker-examples/tree/default/advanced_functionality/distributed-training-pipeline)
-example in amazon-sagemaker-examples: its pipeline spec, its step-script template, its `launch.py` entry point and its
-storage choice of FSx for Lustre when available and S3 otherwise.
-
 ## How it works
 
 | | |

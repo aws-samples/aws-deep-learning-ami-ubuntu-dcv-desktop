@@ -1,8 +1,7 @@
 """SageMaker entry point for a pipeline step: runs the step's generated shell script (hyperparameter script_file).
 
-Adapted from the distributed-training-pipeline example in amazon-sagemaker-examples. With torch_distributed=true it
-exports the PET_* variables (node count, rank, master address and port, processes per node) that torchrun and the
-step scripts' accelerate config use. It also exports SAGEMAKER_JOB_NAME and adds it to TRACKING_TAGS, so MLflow runs
+With torch_distributed=true it exports the PET_* variables (node count, rank, master address and port, processes per
+node) that torchrun and the step scripts' accelerate config use. It also exports SAGEMAKER_JOB_NAME and adds it to TRACKING_TAGS, so MLflow runs
 record the training job that produced them.
 """
 import json

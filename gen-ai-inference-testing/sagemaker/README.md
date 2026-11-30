@@ -5,10 +5,8 @@ endpoints](https://docs.aws.amazon.com/sagemaker/latest/dg/realtime-endpoints.ht
 the same tools as local servers: `bench/run_vllm_bench.sh` (and the `slo-bench` skill), the Locust notebooks and
 LiteLLM, through an OpenAI-compatible proxy on localhost.
 
-Supported so far: `openai_server` with vLLM on CUDA (text and image + text models). See
-[Design](#design) for how it relates to the
-[large-model-inference-testing](https://github.com/aws/amazon-sagemaker-examples/tree/default/advanced_functionality/large-model-inference-testing)
-example in amazon-sagemaker-examples.
+Supported so far: `openai_server` with vLLM on CUDA (text and image + text models). See [Design](#design) for the
+choices behind it.
 
 ## How it works
 
@@ -107,22 +105,17 @@ Qwen3-VL-8B answering an image question (base64 `image_url`) through the proxy.
 
 ## Design
 
-The amazon-sagemaker-examples notebook drives a YAML config through building a container, uploading a Hugging Face
-snapshot, packaging a DJL `serving.properties` model archive, creating the model, endpoint config and endpoint, and
-testing with its own boto3 client and Locust user. This directory keeps its config-driven deployment, the
-once-per-revision model snapshot in S3 and its endpoint settings (download and health-check timeouts,
-least-outstanding-requests routing), and differs where this repo already has the pieces:
-
 - **No model archive or serving properties.** The servers here already meet SageMaker's container contract (nginx on
   8080; vLLM's `/ping` and `/invocations`), so the image only gains the run script. The model is an uncompressed S3
-  prefix, which SageMaker copies faster than it extracts a `model.tar.gz` of the weights.
+  prefix, which SageMaker copies faster than it extracts a `model.tar.gz` of the weights, and which the training
+  pipelines' snapshots and outputs already are.
 - **One test harness.** Instead of a separate SageMaker client, the proxy puts the endpoint behind the same
   OpenAI-compatible API as a local server, so local and SageMaker numbers come from the same tools.
 - **Docker v2 image manifests.** SageMaker hosting rejects OCI image indexes and OCI image manifests (what `docker
   push` sends from Docker's containerd image store, and BuildKit's provenance attestations); the hosting image is pushed
   with `buildx --provenance=false ... oci-mediatypes=false`, and `endpoint.py` checks the manifest type in ECR.
 - **A command-line tool** that can be rerun safely (deploying an existing endpoint updates it) and cleans up after
-  itself, instead of notebook cells.
+  itself.
 - **No SageMaker Python SDK**: endpoints need a few boto3 calls.
 - **No Hugging Face token on the endpoint**: models come from S3.
 

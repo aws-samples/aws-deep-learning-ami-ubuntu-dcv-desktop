@@ -4,10 +4,9 @@ A recipe (examples/<framework>/<recipe>/pipeline.yaml) lists steps; each step's 
 its arguments) is rendered into a shell script (templates/train_script.j2) and runs as a SageMaker training job, in
 order, on the framework's image (containers/Dockerfile.<framework> + Dockerfile.sagemaker, pushed to ECR).
 
-Storage, as in the distributed-training-pipeline example in amazon-sagemaker-examples: if this desktop mounts an FSx for
-Lustre file system, the jobs mount it (in its VPC) for the Hugging Face models and for the run's work area; otherwise
-the models and work area live in S3 (s3://$desktop_s3_bucket/llm-training/) and SageMaker syncs the work area into
-each step at /opt/ml/checkpoints. Steps share data and checkpoints through $WORK_DIR either way.
+Storage: if this desktop mounts an FSx for Lustre file system, the jobs mount it (in its VPC) for the Hugging Face
+models and for the run's work area; otherwise the models and work area live in S3 (s3://$desktop_s3_bucket/llm-training/)
+and SageMaker syncs the work area into each step at /opt/ml/checkpoints. Steps share data and checkpoints through $WORK_DIR either way.
 
   python pipeline.py run    <pipeline.yaml> [--instance_type T] [--steps a,b] [--args step="--flag v"] [--follow]
   python pipeline.py run    <pipeline.yaml> --local          # the same step scripts in docker on this desktop
